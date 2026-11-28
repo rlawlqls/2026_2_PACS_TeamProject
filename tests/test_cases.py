@@ -442,7 +442,9 @@ def test_save_quality_check_stores_and_updates_case(env, samples):
 
 
 def test_latest_check_is_replaced_by_new_check(env, samples):
+    db, _ = env
     case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    db.data["cases"][case_id]["assigned_reviewer_uid"] = REVIEWER  # 배정된 검토자가 다시 점검해 저장
     cases.save_quality_check(image_id, _qc_result())
     second = cases.save_quality_check(image_id, _qc_result(**PASS_RESULT), actor_uid=REVIEWER)
     case = cases.load_case(case_id, actor_uid=REGISTRAR)
@@ -482,6 +484,39 @@ def test_invalid_quality_result_is_rejected(env, samples, override):
 def test_quality_check_for_unknown_image_raises_not_found(env):
     with pytest.raises(NotFoundError):
         cases.save_quality_check("img_does_not_exist", _qc_result())
+
+
+@pytest.mark.parametrize("actor_uid", [REGISTRAR, "uid_admin"], ids=["own_registrar", "admin"])
+def test_person_in_scope_can_save_quality_check(env, samples, actor_uid):
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    check_id = cases.save_quality_check(image_id, _qc_result(), actor_uid=actor_uid)
+    assert db.data["quality_checks"][check_id]["actor_uid"] == actor_uid
+
+
+@pytest.mark.parametrize("actor_uid", ["uid_other_registrar", "uid_other_reviewer", REVIEWER],
+                         ids=["other_registrar", "other_reviewer", "reviewer_before_assign"])
+def test_person_out_of_scope_cannot_save_quality_check(env, samples, actor_uid):
+    # #44 체크리스트 11번: 사람이 저장할 때는 §6.1 조회 범위를 확인한다
+    db, _ = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.save_quality_check(image_id, _qc_result(), actor_uid=actor_uid)
+    assert "quality_checks" not in db.data
+    assert db.data["cases"][case_id]["latest_check_id"] is None
+
+
+@pytest.mark.parametrize("actor_uid", ["", "   ", "uid_unknown"], ids=["empty", "blank", "unknown"])
+def test_not_logged_in_cannot_save_quality_check(env, samples, actor_uid):
+    # None(시스템 자동 점검)과 달리 빈 uid·미등록 계정은 거절한다
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.save_quality_check(image_id, _qc_result(), actor_uid=actor_uid)
+
+
+def test_unknown_user_cannot_learn_whether_image_exists(env):
+    with pytest.raises(PermissionDeniedError):
+        cases.save_quality_check("img_does_not_exist", _qc_result(), actor_uid="uid_unknown")
 
 
 def test_quality_save_failure_keeps_registered_case(env, samples):

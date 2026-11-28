@@ -557,10 +557,13 @@ def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None
     반환: check_id.
 
     actor_uid가 None이면 등록 직후 시스템이 실행한 자동 점검으로 본다.
+    사람이 저장하면(actor_uid 있음) 로그인·활성 계정인지, 그 케이스를 볼 수 있는 사람인지(§6.1) 확인한다.
     점검 결과 저장이 실패해도 원본 영상·케이스는 그대로 남는다 (§4 A와 C의 조율).
     """
     clean = _validate_quality_result(result)
     check_id = _new_id("qc_")
+    if actor_uid is not None:
+        _check_actor_uid(actor_uid)
 
     if is_dev_mode():
         if not _dev_image_exists(image_id):
@@ -568,20 +571,29 @@ def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None
         _DEV_QUALITY[image_id] = {"check_id": check_id, **clean}
         return check_id
 
+    # 역할을 먼저 확인한다: 비활성·미등록 계정에는 영상이 있는지조차 알려 주지 않는다 (load_case와 같은 순서).
+    role = auth.get_user_role(actor_uid) if actor_uid is not None else None
     if not isinstance(image_id, str) or not image_id:
         raise NotFoundError("영상을 찾을 수 없습니다.")
     try:
         db = firebase_client.get_db()
         image_snap = db.collection("images").document(image_id).get()
+        case_id = (image_snap.to_dict() or {}).get("case_id") if image_snap.exists else None
+        case_snap = db.collection("cases").document(case_id).get() if case_id and role else None
     except AppError:
         raise
     except Exception as err:
         raise StorageError("영상 정보를 불러오지 못했습니다.") from err
     if not image_snap.exists:
         raise NotFoundError("영상을 찾을 수 없습니다.")
-    case_id = (image_snap.to_dict() or {}).get("case_id")
     if not case_id:
         raise NotFoundError("영상에 연결된 케이스가 없습니다.")
+    if role is not None:
+        case = case_snap.to_dict() if case_snap is not None and case_snap.exists else None
+        if case is None:
+            raise NotFoundError("케이스를 찾을 수 없습니다.")
+        if not _can_view_case(role, actor_uid, case):
+            raise PermissionDeniedError("이 케이스의 점검 결과를 저장할 권한이 없습니다.")
 
     now = _server_timestamp()
     check_doc: models.QualityCheckDoc = {
