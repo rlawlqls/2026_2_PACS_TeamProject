@@ -438,9 +438,53 @@ def search_cases(query: str = "", status: str | None = None, *, actor_uid: str) 
     _check_actor_uid(actor_uid)
     if is_dev_mode():
         return _dev_search_cases(query, status)
-    auth.get_user_role(actor_uid)  # 비로그인·비활성 계정은 여기서 PermissionDeniedError
-    # TODO(A): 실제 Firestore 조회 — _can_view_case()로 같은 범위 필터를 적용한다.
-    raise NotImplementedError
+    role = auth.get_user_role(actor_uid)  # 비로그인·비활성 계정은 여기서 PermissionDeniedError
+    text = query.strip().lower() if isinstance(query, str) else ""
+
+    try:
+        db = firebase_client.get_db()
+        found = [{"case_id": snap.id, **(snap.to_dict() or {})} for snap in _scoped_cases(db, role, actor_uid)]
+        result = [
+            case for case in found
+            if _can_view_case(role, actor_uid, case)  # 조회 조건과 별개로 같은 기준을 한 번 더 확인
+            and (status is None or case.get("status") == status)
+            and (not text or text in str(case.get("case_label", "")).lower()
+                 or text in str(case.get("description", "")).lower())
+        ]
+        result.sort(key=_created_sort_key, reverse=True)  # 등록일 내림차순
+        for case in result:  # 목록에서 바로 뷰어를 열 수 있게 원본 영상 id (load_case와 같은 형식)
+            original = _find_original_image(db, case["case_id"])
+            case["image_id"] = original["image_id"] if original else None
+    except AppError:
+        raise
+    except Exception as err:
+        raise StorageError("케이스 목록을 불러오지 못했습니다.") from err
+    return result
+
+
+def _scoped_cases(db, role: str, actor_uid: str):
+    """역할별 조회 범위(§6.1)에 맞는 케이스 문서만 Firestore에서 가져온다.
+
+    '==' 조건 하나만 쓰므로 Firestore 복합 색인이 필요 없다. 정렬·검색은 가져온 뒤 파이썬에서 한다.
+    """
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    collection = db.collection("cases")
+    if role == "admin":
+        return collection.stream()
+    field = {"registrar": "registered_by", "reviewer": "assigned_reviewer_uid"}.get(role)
+    if field is None:
+        return []
+    return collection.where(filter=FieldFilter(field, "==", actor_uid)).stream()
+
+
+def _created_sort_key(case: dict) -> float:
+    """created_at(Firestore 시각)을 정렬용 숫자로. 시각이 없거나 아직 저장 전 값이면 가장 오래된 것으로."""
+    created = case.get("created_at")
+    try:
+        return created.timestamp()
+    except (AttributeError, TypeError, ValueError, OSError):
+        return float("-inf")
 
 
 def save_processing_run(image_id: str, algorithm: str, params: dict,
