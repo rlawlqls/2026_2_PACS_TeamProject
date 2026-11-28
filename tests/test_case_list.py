@@ -66,3 +66,50 @@ def test_list_shows_error_message_when_search_fails(monkeypatch):
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
     assert not at.exception
     assert any("불러오지 못했습니다" in e.value for e in at.error)
+
+
+# --- 처리할 업무 / 완료된 업무 필터 (§7) -----------------------------------------
+
+STATUSES = ["registered", "assigned", "reviewing", "needs_review", "completed"]
+
+
+def test_filter_splits_todo_and_done():
+    cases = [_case(case_id=s, status=s) for s in STATUSES]
+    assert [c["case_id"] for c in case_list._filter_by_work(cases, "처리할 업무")] == STATUSES[:4]
+    assert [c["case_id"] for c in case_list._filter_by_work(cases, "완료된 업무")] == ["completed"]
+    assert len(case_list._filter_by_work(cases, "전체")) == 5
+
+
+def test_search_box_narrows_list_in_dev_mode(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.text_input(key="case_list_query").input("DEV-003").run()
+    assert not at.exception
+    table = next(m.value for m in at.markdown if "담당 검토자" in m.value)
+    assert "DEV-003" in table and "DEV-001" not in table
+
+
+def test_done_group_with_no_cases_shows_notice(monkeypatch):
+    # 개발 모드 샘플은 모두 '접수' 상태라 완료된 업무가 없다 → 빈 목록 안내 (오류로 멈추지 않음)
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.radio(key="case_list_group").set_value("완료된 업무").run()
+    assert not at.exception
+    assert any("조건에 맞는 케이스가 없습니다" in i.value for i in at.info)
+
+
+def test_option_labels_keep_same_named_cases_apart():
+    labels = case_list._option_labels([_case(case_id="a"), _case(case_id="b"), _case(case_id="c")])
+    assert list(labels) == ["LIDC-0001 · CHEST", "LIDC-0001 · CHEST (2)", "LIDC-0001 · CHEST (3)"]
+    assert [c["case_id"] for c in labels.values()] == ["a", "b", "c"]
+
+
+def test_case_chosen_in_another_tab_stays_selected(monkeypatch):
+    # 등록 탭이 selected_case_id를 바꾸면 목록도 그 케이스를 기본 선택으로 보여 준다 (§7 공유 키)
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["selected_case_id"] = "case_dev_blur"
+    at.run()
+    assert not at.exception
+    assert at.session_state["selected_case_id"] == "case_dev_blur"
+    assert at.session_state["selected_image_id"] == "img_dev_blur"
