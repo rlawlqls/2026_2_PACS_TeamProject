@@ -132,3 +132,18 @@ def test_password_and_token_never_logged(firebase, caplog):
         with pytest.raises(PermissionDeniedError):
             auth.login("rev@pacs.test", "wrong")
     assert PASSWORD not in caplog.text and TOKEN not in caplog.text
+
+
+# --- display_names (케이스 목록 담당자 칸) ---------------------------------------
+
+def test_display_names_reads_users_and_fills_unknown(firebase):
+    names = auth.display_names(["uid_rev", "uid_missing", None, ""])
+    assert names == {"uid_rev": "김검토", "uid_missing": "(알 수 없음)"}
+
+
+def test_display_names_never_raises_when_firestore_fails(firebase, monkeypatch):
+    def broken():
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(auth.firebase_client, "get_db", broken)
+    assert auth.display_names(["uid_rev"]) == {"uid_rev": "(알 수 없음)"}

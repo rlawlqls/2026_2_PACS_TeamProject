@@ -27,3 +27,18 @@ def test_status_badge_rejects_unknown_status(bad):
     # needs_check는 자동 점검 결과 값이라 업무 상태 배지로 쓰면 안 된다 (§6.2)
     with pytest.raises(ValidationError):
         style.status_badge(bad)
+
+
+@pytest.mark.parametrize("value, label, color", [
+    (None, "점검 전", "gray"), ("pass", "경고 없음", "green"), ("needs_check", "확인 필요", "orange"),
+])
+def test_quality_badge_shows_auto_check_status(value, label, color):
+    badge = style.quality_badge(value)
+    assert f">{label}<" in badge and f"pacs-badge {color}" in badge
+
+
+@pytest.mark.parametrize("bad", ["reviewing", "", "PASS"])
+def test_quality_badge_rejects_unknown_value(bad):
+    # 업무 상태 값을 자동 점검 배지로 쓰면 안 된다 (§5: 두 값은 다르다)
+    with pytest.raises(ValidationError):
+        style.quality_badge(bad)
