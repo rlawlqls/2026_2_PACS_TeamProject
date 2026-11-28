@@ -624,8 +624,33 @@ def save_processing_run(image_id: str, algorithm: str, params: dict,
 
 
 def get_processing_runs(image_id: str) -> list[dict]:
-    """run 이력을 최신순 반환."""
-    raise NotImplementedError
+    """run 이력을 최신순 반환.
+
+    image_id는 처리 전 원본 영상(source_image_id)이다. 각 기록에 run_id를 넣어 돌려주고,
+    결과 영상은 load_image(record["result_image_id"])로 다시 열 수 있다 (이력 탭의 "결과 재열기", §7).
+    조회 권한(§6.1)은 이 함수를 부르는 쪽(D의 get_case_history 등)이 케이스 단위로 검사한다 (계약에 actor_uid 없음).
+    """
+    if not isinstance(image_id, str) or not image_id:
+        raise NotFoundError("영상을 찾을 수 없습니다.")
+    if is_dev_mode():
+        if not _dev_image_exists(image_id):
+            raise NotFoundError("영상을 찾을 수 없습니다.")
+        runs = [dict(run) for run in _DEV_RUNS if run["source_image_id"] == image_id]
+    else:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        try:
+            db = firebase_client.get_db()
+            if not db.collection("images").document(image_id).get().exists:
+                raise NotFoundError("영상을 찾을 수 없습니다.")
+            query = db.collection("processing_runs").where(filter=FieldFilter("source_image_id", "==", image_id))
+            runs = [{"run_id": snap.id, **(snap.to_dict() or {})} for snap in query.stream()]
+        except AppError:
+            raise
+        except Exception as err:
+            raise StorageError("처리 기록을 불러오지 못했습니다.") from err
+    runs.sort(key=_created_sort_key, reverse=True)  # 최신순 (색인 없이 파이썬에서 정렬)
+    return runs
 
 
 QUALITY_STATUSES = ("pass", "needs_check")  # C의 check_quality 반환값 (§4)

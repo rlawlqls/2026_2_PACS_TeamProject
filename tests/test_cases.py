@@ -634,3 +634,56 @@ def test_save_processing_run_firestore_failure_removes_file(env, samples):
         cases.save_processing_run(image_id, "clahe", {}, _processed(samples["normal"]), REGISTRAR)
     assert list((root / f"processed/{case_id}").glob("*.png")) == []  # 올린 결과 파일은 정리됨
 
+
+# =============================================================================
+# get_processing_runs (이력 탭, §4·§7)
+# =============================================================================
+
+def test_get_processing_runs_returns_newest_first(env, samples):
+    from datetime import datetime, timedelta, timezone
+
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    first = cases.save_processing_run(image_id, "clahe", {"clip_limit": 2.0}, _processed(samples["normal"]), REGISTRAR)
+    second = cases.save_processing_run(image_id, "median", {"kernel_size": 3}, samples["normal"], REGISTRAR)
+    base = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    db.data["processing_runs"][first]["created_at"] = base
+    db.data["processing_runs"][second]["created_at"] = base + timedelta(minutes=1)
+
+    runs = cases.get_processing_runs(image_id)
+    assert [r["run_id"] for r in runs] == [second, first]
+    assert runs[1]["algorithm"] == "clahe" and runs[1]["params"] == {"clip_limit": 2.0}
+    # 이력에서 결과를 다시 열 수 있다
+    assert np.array_equal(load_image(runs[1]["result_image_id"]), _processed(samples["normal"]))
+
+
+def test_get_processing_runs_only_for_that_image(env, samples):
+    _, image_a = save_case(_meta(), _png_bytes(samples["normal"]))
+    _, image_b = save_case(_meta(), _png_bytes(samples["dark"]))
+    cases.save_processing_run(image_a, "clahe", {}, _processed(samples["normal"]), REGISTRAR)
+    assert cases.get_processing_runs(image_b) == []
+
+
+def test_dev_mode_get_processing_runs(dev_env, monkeypatch):
+    monkeypatch.setattr(cases, "_DEV_RUNS", [])
+    monkeypatch.setattr(cases, "_DEV_REGISTERED_IMAGES", {})
+    image_id = search_cases(actor_uid=DEV_UID)[0]["image_id"]
+    run_id = cases.save_processing_run(image_id, "clahe", {}, load_image(image_id), DEV_UID)
+    assert [r["run_id"] for r in cases.get_processing_runs(image_id)] == [run_id]
+
+
+@pytest.mark.parametrize("image_id", ["img_missing", "", None], ids=["missing", "empty", "none"])
+def test_get_processing_runs_unknown_image_raises_not_found(env, image_id):
+    with pytest.raises(NotFoundError):
+        cases.get_processing_runs(image_id)
+
+
+def test_get_processing_runs_firestore_failure_raises_storage_error(env, monkeypatch):
+    from src.services import firebase_client
+
+    def broken():
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(firebase_client, "get_db", broken)
+    with pytest.raises(StorageError):
+        cases.get_processing_runs("img_any")
