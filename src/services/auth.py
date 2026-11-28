@@ -14,10 +14,11 @@
 
 import logging
 import os
+import re
 
 import requests
 
-from src.errors import PermissionDeniedError, StorageError
+from src.errors import PermissionDeniedError, StorageError, ValidationError
 from src.services import firebase_client
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,11 @@ REQUEST_TIMEOUT = 10  # 초
 
 LOGIN_FAILED = "이메일 또는 비밀번호가 올바르지 않습니다."
 LOGIN_UNAVAILABLE = "지금은 로그인할 수 없습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요."
+PENDING_APPROVAL = "관리자 승인 대기 중입니다. 승인되면 로그인할 수 있습니다."
+
+MIN_PASSWORD_LENGTH = 8
+MAX_NAME_LENGTH = 40
+_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _load_user(uid: str) -> dict:
@@ -40,6 +46,8 @@ def _load_user(uid: str) -> dict:
         logger.error("사용자 정보 조회 실패: %s", type(err).__name__)
         raise PermissionDeniedError(LOGIN_UNAVAILABLE) from None
     user = snap.to_dict() if snap.exists else None
+    if user and user.get("active") is not True and user.get("role") is None:
+        raise PermissionDeniedError(PENDING_APPROVAL)  # 가입 신청 후 아직 승인 전 (§4 request_signup)
     if not user or user.get("active") is not True:
         raise PermissionDeniedError("사용할 수 없는 계정입니다. 관리자에게 문의하세요.")
     if user.get("role") not in ROLES:
@@ -135,3 +143,77 @@ def display_names(uids) -> dict:
 def get_user_role(uid: str) -> str:
     """users/{uid}.role ('registrar'/'reviewer'/'admin'); 문서가 없거나 active가 false면 PermissionDeniedError."""
     return _load_user(uid)["role"]
+
+
+# ---------------------------------------------------------------------------
+# 가입 신청 (v2.6, 이슈 #38)
+# ---------------------------------------------------------------------------
+
+def _create_auth_user(email: str, password: str, display_name: str) -> str:
+    """Admin SDK로 Firebase Auth 계정을 만들고 uid를 돌려준다 (테스트에서 바꿔 끼운다).
+
+    서버가 계정을 만들므로 Firebase 콘솔의 공개 가입(사용자 작업 → 생성)은 꺼 둔 채로 동작한다.
+    """
+    from firebase_admin import auth as firebase_auth
+
+    firebase_client.get_db()  # Firebase 앱 초기화를 보장한다
+    try:
+        return firebase_auth.create_user(email=email, password=password, display_name=display_name).uid
+    except firebase_auth.EmailAlreadyExistsError:
+        raise ValidationError("이미 가입된 이메일입니다. 로그인하거나 관리자에게 문의하세요.") from None
+
+
+def _delete_auth_user(uid: str) -> None:
+    """가입 기록 저장이 실패했을 때 방금 만든 Auth 계정을 지운다 (반쪽 계정 방지)."""
+    from firebase_admin import auth as firebase_auth
+
+    firebase_auth.delete_user(uid)
+
+
+def request_signup(email: str, password: str, display_name: str) -> str:
+    """가입 신청. 서버(Admin SDK)가 Firebase Auth 계정을 만들고 users/{uid}를 승인 대기
+    (role=None, active=False)로 저장한 뒤 uid 반환 (§4 v2.6).
+
+    이메일 형식·비밀번호 8자 이상·이름 필수, 이미 있는 이메일 → ValidationError.
+    승인 대기 계정으로 로그인하면 login()이 PENDING_APPROVAL 안내와 함께 PermissionDeniedError.
+    비밀번호는 저장·로그하지 않는다 (Firebase Auth에만 전달).
+    """
+    from src.config import is_dev_mode
+
+    email = email.strip().lower() if isinstance(email, str) else ""
+    name = display_name.strip() if isinstance(display_name, str) else ""
+    if not _EMAIL_PATTERN.match(email):
+        raise ValidationError("이메일 형식을 확인해 주세요. 예: name@hospital.test")
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+        raise ValidationError(f"비밀번호는 {MIN_PASSWORD_LENGTH}자 이상이어야 합니다.")
+    if not name or len(name) > MAX_NAME_LENGTH:
+        raise ValidationError(f"이름을 1~{MAX_NAME_LENGTH}자로 입력해 주세요.")
+    if is_dev_mode():
+        raise ValidationError("개발 모드에서는 가입 신청을 할 수 없습니다. 실제 Firebase(배포 모드)에서 확인해 주세요.")
+
+    try:
+        uid = _create_auth_user(email, password, name)
+    except ValidationError:
+        raise
+    except Exception as err:
+        logger.error("가입 계정 생성 실패: %s", type(err).__name__)
+        raise StorageError("지금은 가입 신청을 처리할 수 없습니다. 잠시 후 다시 시도해 주세요.") from None
+
+    from google.cloud.firestore import SERVER_TIMESTAMP
+
+    try:
+        firebase_client.get_db().collection("users").document(uid).set({
+            "display_name": name,
+            "email": email,
+            "role": None,      # 관리자가 승인할 때 정한다
+            "active": False,   # 승인 전에는 로그인할 수 없다
+            "created_at": SERVER_TIMESTAMP,
+        })
+    except Exception as err:
+        logger.error("가입 기록 저장 실패: %s", type(err).__name__)
+        try:
+            _delete_auth_user(uid)
+        except Exception as cleanup_err:
+            logger.error("가입 계정 정리 실패(uid=%s): %s", uid, type(cleanup_err).__name__)
+        raise StorageError("가입 신청을 저장하지 못했습니다. 다시 시도해 주세요.") from None
+    return uid

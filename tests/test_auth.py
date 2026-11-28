@@ -147,3 +147,90 @@ def test_display_names_never_raises_when_firestore_fails(firebase, monkeypatch):
 
     monkeypatch.setattr(auth.firebase_client, "get_db", broken)
     assert auth.display_names(["uid_rev"]) == {"uid_rev": "(알 수 없음)"}
+
+
+# --- 가입 신청 (v2.6, #38) -------------------------------------------------------
+
+@pytest.fixture
+def signup(firebase, fake_db, monkeypatch):
+    """가짜 Auth 계정 생성: 이미 있는 이메일은 거절, 만든 uid와 지운 uid를 기록."""
+    created, deleted = [], []
+    existing = {"rev@pacs.test"}
+
+    def fake_create(email, password, display_name):
+        if email in existing:
+            raise auth.ValidationError("이미 가입된 이메일입니다.")
+        existing.add(email)
+        uid = f"uid_new{len(created)}"
+        created.append((uid, email, display_name))
+        return uid
+
+    monkeypatch.setattr(auth, "_create_auth_user", fake_create)
+    monkeypatch.setattr(auth, "_delete_auth_user", deleted.append)
+    return fake_db, created, deleted
+
+
+def test_signup_creates_pending_user(signup):
+    db, created, _ = signup
+    uid = auth.request_signup("  New.Staff@Hospital.test ", PASSWORD, " 이신입 ")
+    doc = db.data["users"][uid]
+    assert doc["email"] == "new.staff@hospital.test" and doc["display_name"] == "이신입"
+    assert doc["role"] is None and doc["active"] is False  # 승인 대기
+    assert "password" not in doc and PASSWORD not in str(doc)
+
+
+def test_pending_user_login_shows_waiting_message(signup):
+    db, _, _ = signup
+    db.data["users"]["uid_wait"] = {"display_name": "대기", "email": "w@pacs.test", "role": None, "active": False}
+    with pytest.raises(PermissionDeniedError, match="승인 대기"):
+        auth.get_user_role("uid_wait")
+
+
+@pytest.mark.parametrize("email, password, name", [
+    ("not-an-email", PASSWORD, "이름"),
+    ("a@b", PASSWORD, "이름"),
+    ("x@pacs.test", "short", "이름"),
+    ("x@pacs.test", PASSWORD, "   "),
+    ("x@pacs.test", PASSWORD, "가" * 41),
+], ids=["email", "email_no_dot", "short_password", "blank_name", "long_name"])
+def test_signup_rejects_bad_input(signup, email, password, name):
+    from src.errors import ValidationError
+
+    _, created, _ = signup
+    with pytest.raises(ValidationError):
+        auth.request_signup(email, password, name)
+    assert created == []
+
+
+def test_signup_rejects_existing_email(signup):
+    from src.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="이미 가입"):
+        auth.request_signup("rev@pacs.test", PASSWORD, "중복")
+
+
+def test_signup_removes_auth_account_when_saving_fails(signup, monkeypatch):
+    db, created, deleted = signup
+
+    def broken_set(self, data):
+        raise RuntimeError("firestore down")
+
+    from conftest import FakeDocument
+    monkeypatch.setattr(FakeDocument, "set", broken_set)
+    with pytest.raises(StorageError):
+        auth.request_signup("x@pacs.test", PASSWORD, "이름")
+    assert deleted == [created[0][0]]  # 반쪽 계정이 남지 않게 정리
+
+
+def test_signup_not_available_in_dev_mode(signup, monkeypatch):
+    from src.errors import ValidationError
+
+    monkeypatch.setenv("APP_ENV", "development")
+    with pytest.raises(ValidationError, match="개발 모드"):
+        auth.request_signup("x@pacs.test", PASSWORD, "이름")
+
+
+def test_signup_password_never_logged(signup, caplog):
+    caplog.set_level(logging.DEBUG)
+    auth.request_signup("x@pacs.test", PASSWORD, "이름")
+    assert PASSWORD not in caplog.text
