@@ -267,8 +267,12 @@ def test_viewer_warns_when_settings_differ_from_shown_result(dev_viewer):
     assert at.session_state["viewer_result"]["params"]["clip_limit"] == 2.0   # 다시 누르기 전에는 그대로
 
 
-def test_viewer_save_shows_notice_while_storage_function_is_not_ready(dev_viewer):
-    # save_processing_run은 A 담당. 아직 구현 전이면 오류 대신 안내를 보여 준다.
+def test_viewer_save_shows_notice_while_storage_function_is_not_ready(dev_viewer, monkeypatch):
+    # save_processing_run이 미구현(NotImplementedError)이면 오류 대신 안내를 보여 준다.
+    def not_ready(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(cases, "save_processing_run", not_ready)
     at = dev_viewer
     at.button(key="viewer_apply").click().run()
     at.button(key="viewer_save").click().run()
