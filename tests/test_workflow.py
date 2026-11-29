@@ -1,5 +1,7 @@
 """D 담당 업무 상태 전환 규칙 단위 테스트."""
 
+from datetime import datetime, timezone
+
 import pytest
 
 from src.errors import (
@@ -10,7 +12,7 @@ from src.errors import (
     ValidationError,
 )
 from src.services import workflow
-from src.services.reports import add_review_note
+from src.services.reports import add_review_note, get_case_history
 from src.services.workflow import assign_case, check_transition, transition_case
 
 
@@ -432,6 +434,87 @@ def test_add_review_note_rejects_run_from_other_case(review_note_db):
             "검토 메모",
             run_id="run_other",
         )
+
+
+@pytest.fixture
+def case_history_db(workflow_db):
+    workflow_db.data["users"]["uid_other_registrar"] = {
+        "role": "registrar",
+        "active": True,
+    }
+    workflow_db.data["cases"]["case_demo"].update({
+        "status": "reviewing",
+        "assigned_reviewer_uid": "uid_reviewer",
+    })
+    workflow_db.data["cases"]["case_other"] = {
+        "status": "assigned",
+        "assigned_reviewer_uid": "uid_other_reviewer",
+        "registered_by": "uid_other_registrar",
+    }
+    workflow_db.data["case_events"] = {
+        "evt_old": {
+            "case_id": "case_demo",
+            "action": "assign_case",
+            "created_at": datetime(2026, 11, 27, 1, tzinfo=timezone.utc),
+        },
+        "evt_other": {
+            "case_id": "case_other",
+            "action": "assign_case",
+            "created_at": datetime(2026, 11, 27, 4, tzinfo=timezone.utc),
+        },
+    }
+    workflow_db.data["review_notes"] = {
+        "note_middle": {
+            "case_id": "case_demo",
+            "content": "검토 메모",
+            "created_at": datetime(2026, 11, 27, 2, tzinfo=timezone.utc),
+        },
+    }
+    workflow_db.data["processing_runs"] = {
+        "run_new": {
+            "case_id": "case_demo",
+            "algorithm": "median",
+            "created_at": datetime(2026, 11, 27, 3, tzinfo=timezone.utc),
+        },
+    }
+    return workflow_db
+
+
+def test_get_case_history_combines_records_latest_first(case_history_db):
+    history = get_case_history("case_demo", actor_uid="uid_admin")
+
+    assert [item["record_type"] for item in history] == [
+        "processing_run",
+        "review_note",
+        "case_event",
+    ]
+    assert [item["record_id"] for item in history] == [
+        "run_new",
+        "note_middle",
+        "evt_old",
+    ]
+    assert all(item["case_id"] == "case_demo" for item in history)
+
+
+@pytest.mark.parametrize("actor_uid", ["uid_registrar", "uid_reviewer", "uid_admin"])
+def test_get_case_history_allows_actor_in_scope(case_history_db, actor_uid):
+    assert len(get_case_history("case_demo", actor_uid=actor_uid)) == 3
+
+
+@pytest.mark.parametrize(
+    "actor_uid",
+    ["uid_other_registrar", "uid_other_reviewer", "uid_inactive", "uid_missing", ""],
+)
+def test_get_case_history_rejects_actor_out_of_scope(case_history_db, actor_uid):
+    with pytest.raises(PermissionDeniedError):
+        get_case_history("case_demo", actor_uid=actor_uid)
+
+
+def test_get_case_history_rejects_missing_case(case_history_db):
+    with pytest.raises(NotFoundError):
+        get_case_history("case_missing", actor_uid="uid_admin")
+
+
 # --- 역할 확인은 auth.get_user_role 기준 (§6.1) -------------------------------
 
 def test_workflow_uses_auth_get_user_role(workflow_db, monkeypatch):
