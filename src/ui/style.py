@@ -240,6 +240,26 @@ def status_badge(status: str) -> str:
     return f'<span class="pacs-badge {color}">{label}</span>'
 
 
+# 자동 점검 결과(latest_quality_status, C의 check_quality) → (화면 표시, 배지 색). 업무 상태와는 다른 값이다 (§5).
+QUALITY_LABELS = {
+    None: ("점검 전", "gray"),
+    "pass": ("경고 없음", "green"),
+    "needs_check": ("확인 필요", "orange"),
+}
+
+
+def quality_badge(quality_status: str | None) -> str:
+    """자동 점검 상태를 색 배지 HTML로 바꾼다. None은 아직 점검 결과가 없는 케이스.
+
+    사용: st.markdown(style.quality_badge(case["latest_quality_status"]), unsafe_allow_html=True)
+    모르는 값이면 ValidationError.
+    """
+    if quality_status not in QUALITY_LABELS:
+        raise ValidationError(f"알 수 없는 자동 점검 상태입니다: {quality_status}")
+    label, color = QUALITY_LABELS[quality_status]
+    return f'<span class="pacs-badge {color}">{label}</span>'
+
+
 def todo_placeholder(owner: str, description: str) -> None:
     """아직 구현되지 않은 탭에 표시하는 안내 (담당자가 구현하면서 지운다)."""
     st.info(f"🚧 구현 예정 ({owner} 담당): {description}")

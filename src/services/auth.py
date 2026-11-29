@@ -106,6 +106,32 @@ def login(email: str, password: str) -> dict:
     }
 
 
+def display_names(uids) -> dict:
+    """uid → 화면에 보일 이름 (케이스 목록의 담당자 칸용, A 내부 도우미 — §4 계약 함수 아님).
+
+    이름이 없거나 사용자 문서를 읽지 못하면 "(알 수 없음)"으로 채우고 예외를 내지 않는다
+    (목록 화면이 담당자 이름 때문에 멈추지 않게). 개발 모드에서는 가상 관리자 이름만 안다.
+    """
+    from src.config import DEV_USER, is_dev_mode
+
+    wanted = {uid for uid in uids if isinstance(uid, str) and uid}
+    names = {uid: "(알 수 없음)" for uid in wanted}
+    if is_dev_mode():
+        if DEV_USER["uid"] in names:
+            names[DEV_USER["uid"]] = DEV_USER["display_name"]
+        return names
+    try:
+        db = firebase_client.get_db()
+        for uid in wanted:
+            snap = db.collection("users").document(uid).get()
+            name = (snap.to_dict() or {}).get("display_name") if snap.exists else None
+            if isinstance(name, str) and name.strip():
+                names[uid] = name.strip()
+    except Exception as err:
+        logger.error("담당자 이름 조회 실패: %s", type(err).__name__)
+    return names
+
+
 def get_user_role(uid: str) -> str:
     """users/{uid}.role ('registrar'/'reviewer'/'admin'); 문서가 없거나 active가 false면 PermissionDeniedError."""
     return _load_user(uid)["role"]

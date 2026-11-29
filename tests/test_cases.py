@@ -1,6 +1,6 @@
 """케이스·영상 조회 테스트 (A 소유).
 
-지금은 개발 모드(§7.1) 동작만 검사한다. Firebase 연결 후 실제 저장·조회 테스트를 추가한다.
+개발 모드(§7.1) 동작과, 가짜 Firestore로 실제 모드 저장·조회·조회 범위(§6.1)를 검사한다.
 """
 
 import numpy as np
@@ -82,9 +82,8 @@ def test_dev_load_image_unknown_raises_not_found(dev_env):
 
 
 def test_production_does_not_return_dev_cases(env):
-    # 실제 조회는 아직 미구현이므로, 개발용 가짜 데이터가 새어 나오지 않는지만 확인한다.
-    with pytest.raises(NotImplementedError):
-        search_cases(actor_uid="uid_admin")
+    # 실제 모드에서는 Firestore만 본다: 비어 있으면 개발용 샘플 케이스가 새어 나오지 않는다.
+    assert search_cases(actor_uid="uid_admin") == []
 
 
 # --- 조회 범위 (§6.1, 계약 v2.3 actor_uid) --------------------------------------
@@ -342,6 +341,68 @@ def test_search_cases_rejects_not_logged_in_or_unknown_user(env, actor_uid):
         search_cases(actor_uid=actor_uid)
 
 
+# --- search_cases 실제 조회 (§4·§6.1) ------------------------------------------
+
+def _case_set(db, samples):
+    """접수 담당자 2명이 등록한 케이스 3개. 하나만 REVIEWER에게 배정, 등록 시각은 서로 다르게."""
+    from datetime import datetime, timedelta, timezone
+
+    base = datetime(2026, 11, 28, tzinfo=timezone.utc)
+    ids = {}
+    for name, (uid, label, desc, minutes) in {
+        "mine_old": (REGISTRAR, "LIDC-0001", "CHEST", 0),
+        "mine_new": (REGISTRAR, "LIDC-0002", "흉부 측면", 10),
+        "other": ("uid_other_registrar", "DEMO-9", "HAND", 5),
+    }.items():
+        case_id, image_id = save_case(_meta(uid=uid, case_label=label, description=desc),
+                                      _png_bytes(samples["normal"]))
+        db.data["cases"][case_id]["created_at"] = base + timedelta(minutes=minutes)
+        ids[name] = (case_id, image_id)
+    db.data["cases"][ids["other"][0]]["assigned_reviewer_uid"] = REVIEWER
+    db.data["cases"][ids["other"][0]]["status"] = "assigned"
+    return ids
+
+
+@pytest.mark.parametrize("actor_uid, expected", [
+    (REGISTRAR, ["mine_new", "mine_old"]),            # 본인 등록만, 최신순
+    ("uid_other_registrar", ["other"]),
+    (REVIEWER, ["other"]),                            # 본인 배정만
+    ("uid_other_reviewer", []),
+    ("uid_admin", ["mine_new", "other", "mine_old"]),  # 전체, 최신순
+])
+def test_search_cases_returns_only_cases_in_scope_newest_first(env, samples, actor_uid, expected):
+    db, _ = env
+    ids = _case_set(db, samples)
+    found = search_cases(actor_uid=actor_uid)
+    assert [c["case_id"] for c in found] == [ids[name][0] for name in expected]
+    for case in found:  # 목록에서 바로 뷰어로 열 수 있게 원본 영상 id가 있다
+        assert case["image_id"] == next(img for cid, img in ids.values() if cid == case["case_id"])
+
+
+def test_search_cases_filters_by_query_and_status(env, samples):
+    db, _ = env
+    ids = _case_set(db, samples)
+    by_label = search_cases("lidc-0002", actor_uid="uid_admin")      # 대소문자 무시, 표시명
+    by_desc = search_cases("측면", actor_uid="uid_admin")             # 설명
+    by_status = search_cases(status="assigned", actor_uid="uid_admin")
+    assert [c["case_id"] for c in by_label] == [ids["mine_new"][0]]
+    assert [c["case_id"] for c in by_desc] == [ids["mine_new"][0]]
+    assert [c["case_id"] for c in by_status] == [ids["other"][0]]
+    assert search_cases("없는검색어", actor_uid="uid_admin") == []
+
+
+def test_search_cases_firestore_failure_raises_storage_error(env, monkeypatch):
+    from src.errors import StorageError
+    from src.services import firebase_client
+
+    def broken():
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(firebase_client, "get_db", broken)
+    with pytest.raises(StorageError):
+        search_cases(actor_uid="uid_admin")
+
+
 # =============================================================================
 # save_quality_check (C의 check_quality 결과 저장, §4)
 # =============================================================================
@@ -381,7 +442,9 @@ def test_save_quality_check_stores_and_updates_case(env, samples):
 
 
 def test_latest_check_is_replaced_by_new_check(env, samples):
+    db, _ = env
     case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    db.data["cases"][case_id]["assigned_reviewer_uid"] = REVIEWER  # 배정된 검토자가 다시 점검해 저장
     cases.save_quality_check(image_id, _qc_result())
     second = cases.save_quality_check(image_id, _qc_result(**PASS_RESULT), actor_uid=REVIEWER)
     case = cases.load_case(case_id, actor_uid=REGISTRAR)
@@ -421,6 +484,39 @@ def test_invalid_quality_result_is_rejected(env, samples, override):
 def test_quality_check_for_unknown_image_raises_not_found(env):
     with pytest.raises(NotFoundError):
         cases.save_quality_check("img_does_not_exist", _qc_result())
+
+
+@pytest.mark.parametrize("actor_uid", [REGISTRAR, "uid_admin"], ids=["own_registrar", "admin"])
+def test_person_in_scope_can_save_quality_check(env, samples, actor_uid):
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    check_id = cases.save_quality_check(image_id, _qc_result(), actor_uid=actor_uid)
+    assert db.data["quality_checks"][check_id]["actor_uid"] == actor_uid
+
+
+@pytest.mark.parametrize("actor_uid", ["uid_other_registrar", "uid_other_reviewer", REVIEWER],
+                         ids=["other_registrar", "other_reviewer", "reviewer_before_assign"])
+def test_person_out_of_scope_cannot_save_quality_check(env, samples, actor_uid):
+    # #44 체크리스트 11번: 사람이 저장할 때는 §6.1 조회 범위를 확인한다
+    db, _ = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.save_quality_check(image_id, _qc_result(), actor_uid=actor_uid)
+    assert "quality_checks" not in db.data
+    assert db.data["cases"][case_id]["latest_check_id"] is None
+
+
+@pytest.mark.parametrize("actor_uid", ["", "   ", "uid_unknown"], ids=["empty", "blank", "unknown"])
+def test_not_logged_in_cannot_save_quality_check(env, samples, actor_uid):
+    # None(시스템 자동 점검)과 달리 빈 uid·미등록 계정은 거절한다
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.save_quality_check(image_id, _qc_result(), actor_uid=actor_uid)
+
+
+def test_unknown_user_cannot_learn_whether_image_exists(env):
+    with pytest.raises(PermissionDeniedError):
+        cases.save_quality_check("img_does_not_exist", _qc_result(), actor_uid="uid_unknown")
 
 
 def test_quality_save_failure_keeps_registered_case(env, samples):
