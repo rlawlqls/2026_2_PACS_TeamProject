@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import streamlit as st
 
+from src.config import is_dev_mode
 from src.errors import AppError, StorageError
 from src.services import cases, reports, workflow
 from src.ui import style
@@ -237,9 +238,13 @@ def render() -> None:
     try:
         history = reports.get_case_history(case_id, actor_uid=actor_uid)
     except StorageError as err:
-        # 개발 모드는 이력용 Firestore가 없으므로 케이스 요약 화면까지는 확인하게 한다.
-        st.info(str(err))
-        history = []
+        if is_dev_mode():
+            # 개발 모드는 이력용 Firestore가 없으므로 케이스 요약 화면까지는 확인하게 한다.
+            st.info(str(err))
+            history = []
+        else:
+            style.show_app_error(err)
+            return
     except AppError as err:
         style.show_app_error(err)
         return
