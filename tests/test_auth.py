@@ -147,3 +147,16 @@ def test_display_names_never_raises_when_firestore_fails(firebase, monkeypatch):
 
     monkeypatch.setattr(auth.firebase_client, "get_db", broken)
     assert auth.display_names(["uid_rev"]) == {"uid_rev": "(알 수 없음)"}
+
+
+def test_list_reviewers_only_active_reviewers_sorted(firebase, fake_db):
+    fake_db.data["users"]["uid_rev2"] = {"display_name": "가검토", "role": "reviewer", "active": True}
+    assert auth.list_reviewers() == [("uid_rev2", "가검토"), ("uid_rev", "김검토")]  # 퇴사자(비활성) 제외
+
+
+def test_list_reviewers_empty_when_firestore_fails(firebase, monkeypatch):
+    def broken():
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(auth.firebase_client, "get_db", broken)
+    assert auth.list_reviewers() == []
