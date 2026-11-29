@@ -206,3 +206,17 @@ def test_action_error_is_shown_without_success(panel_services, monkeypatch):
 
     assert [item.value for item in at.error] == ["업무 상태를 저장하지 못했습니다."]
     assert not at.success
+
+
+def test_history_storage_error_is_error_in_production(panel_services, monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+
+    def fail(*args, **kwargs):
+        raise StorageError("케이스 이력을 불러오지 못했습니다.")
+
+    monkeypatch.setattr(reports, "get_case_history", fail)
+    at = run_panel('st.session_state["selected_case_id"] = "case_demo"')
+
+    assert not at.exception
+    assert [item.value for item in at.error] == ["케이스 이력을 불러오지 못했습니다."]
+    assert not any("케이스 이력을 불러오지 못했습니다" in item.value for item in at.info)
