@@ -1,9 +1,10 @@
-# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.5
+# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.6
 
 > **목적:** A·B·C·D가 다른 파일에서 동시에 개발해도, 마지막에 `app.py`에서 곧바로 연결되도록 **함수 계약(API), 데이터 구조, 화면·권한·업무 상태, 저장, 검증, Git 규칙**을 고정한다.  
 > **적용 대상:** 초급프로젝트 PBL 교육용 웹 PACS / 팀 4명 / Python + Streamlit + Firebase Authentication + Cloud Firestore + JCloud  
-> **문서 상태:** **v2.5 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
+> **문서 상태:** **v2.6 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
 > **Git 규칙:** 브랜치·커밋·이슈·PR·리뷰 규칙은 [`docs/GIT_RULES.md`](GIT_RULES.md)가 최상위 규칙이다. 이 문서와 다르면 GIT_RULES를 따른다.  
+> **v2.6 변경 요약:** **가입 신청 → 관리자 승인** 추가 (이슈 #38, A·B·D 동의). 직원이 로그인 화면에서 가입을 신청하면 승인 대기(`role` 없음·`active` false) 계정이 생기고, 관리자가 새 **사용자 관리** 탭에서 역할을 정해 승인한다. A 함수 `request_signup`·`list_users`·`set_user_access` 추가 (§4), `users`에 `email` 필드·승인 대기 상태 (§5), 권한표 (§6.1), 화면표·세션 키 (§7), 파일 (§2), 계정 생성 방법 (§10.2). **기존 함수 시그니처와 B·C·D 코드는 바뀌지 않는다** — 승인 대기 계정은 `get_user_role`이 지금처럼 거절한다.  
 > **v2.5 변경 요약:** Git 협업 규칙만 바뀜 (11/27 회의 결정, 함수·데이터 계약은 그대로). (1) 코드 PR은 그대로 **1명 이상 Approve** 후 머지 (과제 안내문). (2) **머지 직전 확인 의무화** — 머지 직전에 최신 main을 합치고 `pytest` 통과를 PR 댓글로 남긴다. (3) 열린 PR은 **팀 전체 3개까지**, 브랜치 작업은 PR 수와 상관없이 계속한다 ("열린 PR이 있으면 작업 중지" 규칙 대체). (4) 계약·규칙 변경 PR도 **1명 이상 Approve**로 머지 (영향받는 팀원 전원 리뷰 요청·채팅 알림). 상세는 `docs/GIT_RULES.md` §5 (§15 리뷰).  
 > **v2.4 변경 요약:** `check_quality`의 선명도(Laplacian 분산)를 **긴 변 512px로 축소한 뒤** 잰다 (512px 이하는 그대로, 확대 안 함). 원본 해상도에서는 필름 잡음 때문에 흐린 영상도 선명하게 나와 흐림을 구분하지 못했다 (§4, 이슈 #28). 반환 예시를 `demo-v2`·`checker_version 1.1.0`으로 맞추고 DICOM 입력의 밝기·대비 점검 한계를 적었다. **함수 이름·인자·반환 형식은 바뀌지 않았다 — A·B·D의 호출 코드는 영향이 없다.**  
 > **v2.3 변경 요약:** `search_cases`·`load_case`에 요청자 uid를 받는 **필수 키워드 인자 `actor_uid`** 추가 (§4, §6.1, §10.5, 이슈 #15). 서비스 함수는 Streamlit을 쓸 수 없어 `st.session_state`의 uid를 읽지 못하므로, 역할별 조회 범위(§6.1)를 서버 함수에서 검사하려면 uid를 인자로 받아야 한다. `load_image`는 그대로 — **B·C·D의 호출 코드는 영향이 없다** (`load_case`를 부르는 탭만 `actor_uid=` 한 줄 추가).  
@@ -120,7 +121,8 @@
 │   │   └── checker.py          # C: 화질 판정 로직
 │   └── ui/
 │       ├── style.py            # A: 공통 테마·공용 UI 헬퍼 (A만 수정)
-│       ├── login.py            # A: 로그인 화면
+│       ├── login.py            # A: 로그인 화면 (가입 신청 포함)
+│       ├── admin_users.py      # A: 사용자 관리 탭 (admin 전용, 가입 승인·역할·비활성화)
 │       ├── case_list.py        # A: 케이스 목록 화면
 │       ├── register.py         # A: 영상 등록 화면 (등록 → 자동 점검 호출 흐름)
 │       ├── viewer.py           # B: 뷰어·ROI 탭 (처리 알고리즘 3종 호출 포함)
@@ -313,6 +315,21 @@ def login(email: str, password: str) -> dict:
 def get_user_role(uid: str) -> str:
     """users/{uid}.role ('registrar'/'reviewer'/'admin'); 문서가 없거나 active가 false면 PermissionDeniedError."""
 
+def request_signup(email: str, password: str, display_name: str) -> str:
+    """가입 신청. 서버(Admin SDK)가 Firebase Auth 계정을 만들고 users/{uid}를 승인 대기
+    (role=None, active=False)로 저장한 뒤 uid 반환. 비로그인 사용자가 호출한다.
+    이메일 형식·비밀번호 8자 이상·이름 필수, 이미 있는 이메일 → ValidationError.
+    승인 대기 계정으로 로그인하면 login()이 "관리자 승인 대기 중" 안내와 함께 PermissionDeniedError."""
+
+def list_users(*, actor_uid: str) -> list[dict]:
+    """admin만. [{'uid','email','display_name','role','active','created_at'}] — 승인 대기가 먼저,
+    그다음 이름순. admin이 아니면 PermissionDeniedError."""
+
+def set_user_access(uid: str, role: str | None, active: bool, *, actor_uid: str) -> None:
+    """admin만 역할 지정·승인·비활성화. role은 'registrar'/'reviewer'/'admin' 또는 None.
+    active=True인데 role이 None, 모르는 역할, 관리자가 자기 자신을 비활성화하거나 admin 역할을 빼는 것
+    → ValidationError. 없는 uid → NotFoundError."""
+
 # src/services/storage.py  (인터페이스는 §10.4)
 def upload_image(path: str, image_bytes: bytes, content_type: str = "image/png") -> str: ...
 def download_image(path: str) -> bytes: ...
@@ -498,7 +515,7 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 
 | 컬렉션/문서 | 주요 필드 | 작성/변경 담당 |
 |---|---|---|
-| `users/{uid}` | `display_name`, `role` (`registrar`/`reviewer`/`admin`), `active`, `created_at` | A |
+| `users/{uid}` | `display_name`, `email`, `role` (`registrar`/`reviewer`/`admin`, 승인 대기 중에는 `null`), `active`, `created_at` | A (가입 신청·승인으로 생성·변경) |
 | `cases/{case_id}` | `schema_version`, `case_label`, `exam_type`, `description`, `status`, `assigned_reviewer_uid`, `registered_by`, `created_at`, `updated_at`, `latest_check_id`, `latest_quality_status` | A 작성, D 상태 변경 |
 | `images/{image_id}` | `case_id`, `kind` (`original`/`processed`), `parent_image_id`, `storage_path`, `display_path`, `source_format` (`dicom`/`png`), `dicom` (modality·body_part·manufacturer·rows·cols·bits_stored), `mime_type`, `width`, `height`, `byte_size`, `uploaded_by`, `created_at` | A |
 | `processing_runs/{run_id}` | `case_id`, `source_image_id`, `result_image_id`, `algorithm`, `algorithm_version`, `params`, `roi`, `actor_uid`, `created_at` | A 저장, B/C/D 값 공급 |
@@ -544,7 +561,8 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 검토 시작·완료 | X | O | O |
 | 재검토 요청 | X | O | O |
 | 메모·리포트 | X | O | O |
-| 계정 역할 변경 | X | X | O |
+| 가입 신청 (로그인 전) | 누구나 | 누구나 | 누구나 |
+| 사용자 목록·가입 승인·역할 변경·비활성화 | X | X | O |
 
 **권한 범위:** `registrar`는 자신이 등록한 케이스, `reviewer`는 자신에게 배정된 케이스만 조회. `admin`은 전부. 검색·파일 다운로드·메모·이력 조회에서도 동일한 필터를 적용한다.
 
@@ -572,7 +590,8 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 
 | 화면(탭) | UI 담당 | 함수 제공 | 호출 함수 | 반드시 보여줄 정보 |
 |---|---|---|---|---|
-| 로그인 | **A** (`ui/login.py`) | A | `auth` | 로그인/로그아웃, 역할, 권한 오류 |
+| 로그인 | **A** (`ui/login.py`) | A | `auth` | 로그인/로그아웃, 역할, 권한 오류, **가입 신청**(승인 대기 안내) |
+| 사용자 관리 | **A** (`ui/admin_users.py`) | A | `list_users`, `set_user_access` | 승인 대기 목록, 역할 지정·승인·비활성화. **admin에게만 탭이 보인다** |
 | 케이스 목록 | **A** (`ui/case_list.py`) | A | `search_cases` | 케이스 ID, 검사 종류, 담당자, 업무 상태, 자동 점검 상태 (처리할 업무/완료된 업무를 구분하는 필터) |
 | 영상 등록 | **A** (`ui/register.py`) | A | `is_dicom` → `read_tags` → `save_case` → `load_image` → `check_quality` → `save_quality_check` | `.dcm` 태그에서 자동 입력된 값(사용자 수정 가능), 업로드 결과, 자동 점검 사유, 검사 실패 안내 |
 | 영상 뷰어 | **B** (`ui/viewer.py`) | B | `load_image`, `apply_clahe/gaussian/median`, `save_processing_run` | 원본/결과 나란히, 알고리즘 선택, 처리 설정, 확대·축소/이동/초기화 |
@@ -584,7 +603,7 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 > **UI 틀·공통 테마는 A, 각 탭 내부는 해당 탭 담당자.** 모든 화면은 `ui/style.py`의 공통 테마·헬퍼를 사용해 같은 디자인을 유지하고, `app.py` 탭 구조는 건드리지 않는다.  
 > 뷰어 탭(B)은 Gaussian(C)·Median(D) 함수도 호출하지만 탭 화면은 B가 소유한다. 해당 함수의 시그니처·동작 변경이 필요하면 담당자(C/D)에게 요청한다.
 
-- Streamlit `st.session_state` 키 접두사: `auth_*`, `selected_case_id`, `selected_image_id`, `viewer_*`, `roi_*`, `quality_*`, `workflow_*`. **자기 탭 접두사 키만 쓰고**, 탭 사이 공유는 `selected_case_id`, `selected_image_id`로만 한다.
+- Streamlit `st.session_state` 키 접두사: `auth_*`, `selected_case_id`, `selected_image_id`, `viewer_*`, `roi_*`, `quality_*`, `workflow_*`, `admin_users_*`. **자기 탭 접두사 키만 쓰고**, 탭 사이 공유는 `selected_case_id`, `selected_image_id`로만 한다.
 - 처리 함수가 버튼 UI를 그리거나 Streamlit 상태를 직접 바꾸지 않도록 분리.
 - 영상 선택이 달라지면 이전 ROI·처리 결과·경고 표시 캐시를 초기화.
 - 뷰어의 확대·이동·ROI 선택 방식(예: `streamlit-drawable-canvas`, plotly, 좌표 입력 위젯)은 **B가 첫 이슈에서 Streamlit 1.32와의 호환을 확인해 정한다.** 새 라이브러리는 이슈에 결과를 기록하고 팀 합의 후 `requirements.txt`에 추가한다. 맞는 라이브러리가 없으면 좌표 입력 + 이미지 위 사각형 표시로 대체한다.
@@ -720,6 +739,8 @@ sample_data/*.jpg
 6. **프로젝트 설정 → 일반 → 웹 API 키**를 복사해 `.env`의 `FIREBASE_WEB_API_KEY`에 넣는다 (로그인 REST 호출에 필요, §10.5). 저장소에는 올리지 않고 `.env`에만 둔다.
 
 ### 10.2 역할별 테스트 계정 생성 (A가 Firebase Console에서 직접 생성)
+
+> v2.6부터 테스트 계정 외의 새 계정은 **로그인 화면의 가입 신청 → 관리자 계정의 사용자 관리 탭에서 승인**으로 만든다. 계정은 서버(Admin SDK)가 만들므로 Firebase Authentication의 공개 가입(사용자 작업 → 생성)은 꺼 둔다.
 
 | 계정 | 이메일 | 역할 | 용도 |
 |---|---|---|---|
@@ -968,7 +989,7 @@ Firebase 설정(§10)과 JCloud 배포(§11)는 A가 이후 진행하며 팀원 
 
 | 담당 | 외부에 제공할 필수 API | 담당 UI | 코드/시험 증거 |
 |---|---|---|---|
-| **A** 이아림 | `save_case`, `load_case`, `load_image`, `search_cases`, `save_processing_run`, `get_processing_runs`, `save_quality_check`, `login`, `get_user_role`, `get_db` | `app.py`, `ui/style.py`, 로그인·케이스 목록·영상 등록 화면 | `src/services/*`, `test_cases.py`, 배포·권한 점검 |
+| **A** 이아림 | `save_case`, `load_case`, `load_image`, `search_cases`, `save_processing_run`, `get_processing_runs`, `save_quality_check`, `login`, `get_user_role`, `request_signup`, `list_users`, `set_user_access`, `get_db` | `app.py`, `ui/style.py`, 로그인(가입 신청)·케이스 목록·영상 등록·사용자 관리 화면 | `src/services/*`, `test_cases.py`, 배포·권한 점검 |
 | **B** 김지빈 | `apply_clahe`, `get_roi_stats` | `ui/viewer.py` (뷰어·ROI 탭) | `clahe.py`, `roi.py`, 단위 테스트 결과 |
 | **C** 박철우 | `apply_gaussian`, `check_quality`, `dicom_io.is_dicom` / `read_tags` / `to_gray` + 샘플 영상 확보 | `ui/quality_panel.py` (자동 점검 탭) | `gaussian.py`, `checker.py`, `dicom_io.py`, `download_lidc.py`, 점검 실험표/한계 |
 | **D** 이지우 | `apply_median`, `check_transition`, `transition_case`, `assign_case`, `add_review_note`, `get_case_history` | `ui/workflow_panel.py` (검토·이력 탭) | `median.py`, `workflow.py`, 상태전이/이력 테스트 |
