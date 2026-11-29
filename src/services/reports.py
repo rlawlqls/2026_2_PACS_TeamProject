@@ -5,6 +5,7 @@ A가 Day 0 선행 작업으로 만든 stub이다. 실제 구현은 D가 한다.
 
 import uuid
 
+from src.config import is_dev_mode
 from src.errors import (
     AppError,
     NotFoundError,
@@ -13,6 +14,19 @@ from src.errors import (
     ValidationError,
 )
 from src.services import auth, firebase_client
+
+
+#: 개발 모드에서 이력 조회를 부르면 내는 안내 (TEAM_CONTRACT §7.1)
+DEV_MODE_MESSAGE = (
+    "개발 모드에서는 케이스 이력을 불러오지 않습니다. "
+    "이력 조회는 실제 Firebase에 연결해 확인합니다 (TEAM_CONTRACT §7.1)."
+)
+
+
+def _reject_dev_mode() -> None:
+    """개발 모드에서는 Firestore에 접근하지 않고 명확한 안내를 반환한다."""
+    if is_dev_mode():
+        raise StorageError(DEV_MODE_MESSAGE)
 
 
 def _new_id(prefix: str) -> str:
@@ -93,6 +107,65 @@ def add_review_note(case_id: str, image_id: str,
         raise StorageError("검토 메모를 저장하지 못했습니다.") from err
 
 
-def get_case_history(case_id: str) -> list[dict]:
-    """업무 이벤트/메모/처리 기록을 조회 가능한 형태로 반환."""
-    raise NotImplementedError
+def _case_records(db, collection_name: str, case_id: str,
+                  record_type: str) -> list[dict]:
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    query = db.collection(collection_name).where(
+        filter=FieldFilter("case_id", "==", case_id)
+    )
+    return [
+        {
+            "record_type": record_type,
+            "record_id": snapshot.id,
+            **(snapshot.to_dict() or {}),
+        }
+        for snapshot in query.stream()
+    ]
+
+
+def _history_sort_key(record: dict) -> float:
+    created_at = record.get("created_at")
+    try:
+        return created_at.timestamp()
+    except (AttributeError, TypeError, ValueError, OSError):
+        return float("-inf")
+
+
+def _can_view_history(role: str, actor_uid: str, case: dict) -> bool:
+    if role == "admin":
+        return True
+    if role == "registrar":
+        return case.get("registered_by") == actor_uid
+    if role == "reviewer":
+        return case.get("assigned_reviewer_uid") == actor_uid
+    return False
+
+
+def get_case_history(case_id: str, *, actor_uid: str) -> list[dict]:
+    """업무 이벤트/메모/처리 기록을 최신순으로 반환."""
+    _reject_dev_mode()
+    role = auth.get_user_role(actor_uid)
+    if not isinstance(case_id, str) or not case_id.strip():
+        raise NotFoundError("케이스를 찾을 수 없습니다.")
+
+    try:
+        db = firebase_client.get_db()
+        case_snapshot = db.collection("cases").document(case_id).get()
+        if not case_snapshot.exists:
+            raise NotFoundError("케이스를 찾을 수 없습니다.")
+        case = case_snapshot.to_dict() or {}
+        if not _can_view_history(role, actor_uid, case):
+            raise PermissionDeniedError("이 케이스의 이력을 볼 권한이 없습니다.")
+
+        history = [
+            *_case_records(db, "case_events", case_id, "case_event"),
+            *_case_records(db, "review_notes", case_id, "review_note"),
+            *_case_records(db, "processing_runs", case_id, "processing_run"),
+        ]
+        history.sort(key=_history_sort_key, reverse=True)
+        return history
+    except AppError:
+        raise
+    except Exception as err:
+        raise StorageError("케이스 이력을 불러오지 못했습니다.") from err
