@@ -563,3 +563,13 @@ def test_viewer_shows_gaussian_notice_for_large_kernel(dev_viewer):
 
     at.select_slider(key="viewer_gaussian_kernel").set_value(7).run()
     assert "많이 흐려질 수 있습니다" not in _texts(at)
+
+
+# ---------------------------------------------------------------------------
+# 전체화면 안내 (#69)
+# ---------------------------------------------------------------------------
+
+def test_viewer_tells_how_to_see_image_larger_than_fullscreen(dev_viewer):
+    assert f"{viewer.DISPLAY_SIDE}px" in viewer.FULLSCREEN_NOTE
+    assert "확대 배율" in viewer.FULLSCREEN_NOTE
+    assert viewer.FULLSCREEN_NOTE in [c.value for c in dev_viewer.caption]

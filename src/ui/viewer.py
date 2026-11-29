@@ -78,6 +78,13 @@ GAUSSIAN_SIGMA_HELP = (
     "kernel이 커도 sigma가 작으면 거의 흐려지지 않습니다."
 )
 
+#: 영상 오른쪽 위 전체화면(⛶) 버튼은 화면용 영상을 원래 크기(긴 변 DISPLAY_SIDE)로만 보여 준다.
+#: 해상도를 올리면 설정을 바꿀 때마다 영상 두 장을 다시 만드는 시간이 늘어나므로, 크게 보는 방법을 안내한다.
+FULLSCREEN_NOTE = (
+    f"영상 오른쪽 위 전체화면(⛶)에서는 긴 변 {DISPLAY_SIDE}px까지만 커집니다. "
+    "더 크게, 실제 픽셀까지 보려면 왼쪽 '확대 배율'과 이동 슬라이더를 사용하세요."
+)
+
 EDUCATION_NOTE = (
     "교육용 시연 기능입니다. 처리 결과는 보기 편하게 바꾼 영상일 뿐 원본을 대체하지 않으며, "
     "원본 파일은 덮어쓰지 않습니다. 화면에서 좋아 보인다고 진단 성능이 좋아졌다는 뜻은 아닙니다."
@@ -450,6 +457,7 @@ def render() -> None:
             f"(배율 {st.session_state['viewer_zoom']:.1f}×) · 주황 사각형 = ROI · "
             "원본과 결과에 같은 범위가 적용됩니다."
         )
+        st.caption(FULLSCREEN_NOTE)
 
         if result:
             if (result["algorithm"], result["params"]) != (algorithm, params):
