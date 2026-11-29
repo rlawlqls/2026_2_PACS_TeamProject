@@ -267,12 +267,14 @@ def _tally(expected: list[str] | None, results: list[list[str]]) -> dict:
     - 기대 사유가 없는 묶음(정상): 경고가 하나라도 나오면 오탐.
     - 기대 사유가 있는 묶음: 그 사유가 빠지면 미탐. 다른 사유는 '동반 사유'로 따로 센다
       (예: 어둡게 만들면 대비도 함께 줄어 low_contrast가 같이 나올 수 있다).
+    - flagged: 사유와 상관없이 경고가 하나라도 나온 수. 업무에서는 경고가 있으면 사람이 다시 보므로,
+      n - flagged가 '확인 없이 그대로 지나간 영상' 수가 된다.
     """
     n = len(results)
     extra = Counter(r for reasons in results for r in reasons if r not in (expected or []))
-    row = {"n": n, "expected": expected, "extra_reasons": dict(sorted(extra.items()))}
+    row = {"n": n, "expected": expected, "extra_reasons": dict(sorted(extra.items())),
+           "flagged": sum(bool(reasons) for reasons in results)}
     if expected is None:
-        row["flagged"] = sum(bool(reasons) for reasons in results)
         return row
     if not expected:
         row["false_positive"] = sum(bool(reasons) for reasons in results)

@@ -449,6 +449,7 @@ def test_threshold_experiment_tally_counts_false_positive_and_negative(qexp):
     blurred = qexp._tally(["possibly_blurry"], [["low_contrast", "possibly_blurry"], []])
     assert (blurred["detected"], blurred["false_negative"]) == (1, 1)
     assert blurred["extra_reasons"] == {"low_contrast": 1}
+    assert (clean["flagged"], blurred["flagged"]) == (1, 1)  # 사유와 상관없이 경고가 나온 수
 
 
 def test_threshold_experiment_degrade_display_changes_metrics(qexp):
