@@ -232,22 +232,31 @@ def e2b_noisy_blur(lidc: list[dict], level: float, noise_sigma: float, seed: int
     return out
 
 
-def e3_small_images(lidc: list[dict], sides: list[int], levels: list[float], thresholds: dict) -> dict:
-    """작은 영상(긴 변 512px 이하): 흐린 원본을 작게 저장한 경우를 모사 (흐림 → 축소 순서).
+#: E3에서 작은 영상을 만드는 두 순서. 둘 다 실제로 있을 수 있어 함께 잰다.
+SMALL_IMAGE_ORDERS = {
+    # 작게 저장된 영상 자체가 흐린 경우 (#29 답변 수치를 낸 순서)
+    "shrink_then_blur": lambda gray, side, level: blur_screen(resize_long(gray, side), level),
+    # 흐린 원본을 작게 줄여 저장한 경우. 축소가 흐림을 상대적으로 줄여 보이게 한다.
+    "blur_then_shrink": lambda gray, side, level: resize_long(blur_screen(gray, level), side),
+}
 
-    축소는 흐림을 상대적으로 줄여 보이게 하므로, 같은 흐림이라도 작은 영상에서는 놓치기 쉬워진다.
+
+def e3_small_images(lidc: list[dict], sides: list[int], levels: list[float], thresholds: dict) -> dict:
+    """작은 영상(긴 변 512px 이하): 정상 영상의 오탐과 흐림 단계별 검출 수 (만드는 순서별).
+
+    512px 이하는 축소 없이 그대로 재므로 같은 화면 기준 흐림이라도 값이 달라진다.
     """
     out = {}
     for side in sides:
-        originals = [measure_metrics(resize_long(item["gray"], side))["laplacian_variance"] for item in lidc]
-        row = {"original_min": _r(min(originals)),
-               "original_flagged": sum(POSSIBLY_BLURRY in reasons_of(resize_long(item["gray"], side), thresholds)
-                                       for item in lidc)}
-        for level in levels:
-            small = [resize_long(blur_screen(item["gray"], level), side) for item in lidc]
-            row[f"blur_{level}_detected"] = sum(POSSIBLY_BLURRY in reasons_of(g, thresholds) for g in small)
-            row[f"blur_{level}_max"] = _r(max(measure_metrics(g)["laplacian_variance"] for g in small))
-        row["n"] = len(lidc)
+        smalls = [resize_long(item["gray"], side) for item in lidc]
+        row = {"n": len(lidc),
+               "original_min": _r(min(measure_metrics(g)["laplacian_variance"] for g in smalls)),
+               "original_flagged": sum(POSSIBLY_BLURRY in reasons_of(g, thresholds) for g in smalls)}
+        for order, make in SMALL_IMAGE_ORDERS.items():
+            for level in levels:
+                images = [make(item["gray"], side, level) for item in lidc]
+                row[f"{order}_{level}_detected"] = sum(POSSIBLY_BLURRY in reasons_of(g, thresholds) for g in images)
+                row[f"{order}_{level}_max"] = _r(max(measure_metrics(g)["laplacian_variance"] for g in images))
         out[str(side)] = row
     return out
 

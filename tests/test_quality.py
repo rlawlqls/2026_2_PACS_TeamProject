@@ -491,3 +491,13 @@ def test_threshold_experiment_dicom_darkening_is_undone_by_to_gray(qexp):
     darkened = to_gray(qexp.degrade_dicom(data, "dark", 0.35))
     assert darkened.shape == original.shape
     assert abs(float(darkened.mean()) - float(original.mean())) < 2.0
+
+
+def test_threshold_experiment_small_images_reports_both_orders(qexp):
+    # #29 답변은 '축소 → 흐림' 순서로 잰 값이라, 두 순서를 모두 기록해야 문서와 답변 수치가 맞는다
+    large = cv2.resize(make_samples(0)["normal"], (1024, 1024), interpolation=cv2.INTER_LINEAR)
+    row = qexp.e3_small_images([{"gray": large}], [256], [2.0], DEFAULT_THRESHOLDS)["256"]
+    assert row["n"] == 1 and row["original_flagged"] == 0
+    for order in ("shrink_then_blur", "blur_then_shrink"):
+        assert f"{order}_2.0_detected" in row
+        assert f"{order}_2.0_max" in row
