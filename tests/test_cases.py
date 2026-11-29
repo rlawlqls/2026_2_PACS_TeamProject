@@ -528,3 +528,162 @@ def test_quality_save_failure_keeps_registered_case(env, samples):
     db.fail_commit = False
     assert cases.load_case(case_id, actor_uid=REGISTRAR)["latest_check_id"] is None  # 케이스는 그대로
     assert (root / f"originals/{case_id}/{image_id}.png").is_file()  # 원본도 그대로
+
+
+# =============================================================================
+# save_processing_run (뷰어 "처리 결과 저장", §4·§5 processing_runs)
+# =============================================================================
+
+def _processed(gray):
+    return (255 - gray).astype(np.uint8)  # 원본과 같은 크기의 "처리 결과"
+
+
+def test_save_processing_run_stores_file_and_documents(env, samples):
+    db, root = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    result = _processed(samples["normal"])
+    roi = {"x": 1, "y": 2, "width": 10, "height": 8}
+    run_id = cases.save_processing_run(image_id, "clahe", {"clip_limit": np.float64(2.0), "tile_grid_size": (8, 8)},
+                                       result, REGISTRAR, roi=roi)
+
+    run = db.data["processing_runs"][run_id]
+    assert run_id.startswith("run_") and run["case_id"] == case_id and run["source_image_id"] == image_id
+    assert run["algorithm"] == "clahe" and run["algorithm_version"] == "1.0.0"
+    assert run["params"] == {"clip_limit": 2.0, "tile_grid_size": [8, 8]}  # numpy·튜플 → Firestore 저장 형식
+    assert type(run["params"]["clip_limit"]) is float
+    assert run["roi"] == roi and run["actor_uid"] == REGISTRAR
+    result_doc = db.data["images"][run["result_image_id"]]
+    assert result_doc["kind"] == "processed" and result_doc["parent_image_id"] == image_id
+    assert (root / f"processed/{case_id}/{run_id}.png").is_file()
+    assert (root / f"originals/{case_id}/{image_id}.png").is_file()  # 원본은 그대로
+    # 결과 영상을 다시 열면 저장한 영상과 같다 (이력 탭의 "결과 재열기")
+    assert np.array_equal(load_image(run["result_image_id"]), result)
+
+
+def test_assigned_reviewer_and_admin_can_save_run(env, samples):
+    db, _ = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    db.data["cases"][case_id]["assigned_reviewer_uid"] = REVIEWER
+    for uid in (REVIEWER, "uid_admin"):
+        assert cases.save_processing_run(image_id, "median", {"kernel_size": 3},
+                                         _processed(samples["normal"]), uid).startswith("run_")
+
+
+def test_dev_mode_save_processing_run_keeps_result(dev_env, monkeypatch, samples):
+    monkeypatch.setattr(cases, "_DEV_RUNS", [])
+    monkeypatch.setattr(cases, "_DEV_REGISTERED_IMAGES", {})
+    image_id = search_cases(actor_uid=DEV_UID)[0]["image_id"]
+    gray = load_image(image_id)
+    run_id = cases.save_processing_run(image_id, "gaussian", {"kernel_size": 5, "sigma": 0.0},
+                                       _processed(gray), DEV_UID)
+    run = cases._DEV_RUNS[0]
+    assert run["run_id"] == run_id and run["algorithm_version"] == "1.0.0"
+    assert np.array_equal(load_image(run["result_image_id"]), _processed(gray))
+
+
+@pytest.mark.parametrize("actor_uid", ["uid_other_registrar", "uid_other_reviewer", REVIEWER],
+                         ids=["other_registrar", "other_reviewer", "reviewer_before_assign"])
+def test_save_processing_run_rejects_actor_out_of_scope(env, samples, actor_uid):
+    db, root = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.save_processing_run(image_id, "clahe", {}, _processed(samples["normal"]), actor_uid)
+    assert "processing_runs" not in db.data and not (root / "processed").exists()
+
+
+@pytest.mark.parametrize("actor_uid", ["", None, "uid_unknown"], ids=["empty", "none", "unknown"])
+def test_save_processing_run_rejects_not_logged_in(env, samples, actor_uid):
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.save_processing_run(image_id, "clahe", {}, _processed(samples["normal"]), actor_uid)
+
+
+@pytest.mark.parametrize("algorithm, params, gray, roi", [
+    ("sharpen", {}, None, None),                                          # 모르는 알고리즘
+    ("clahe", "clip=2", None, None),                                      # params가 dict 아님
+    ("clahe", {"clip_limit": float("nan")}, None, None),                  # 저장할 수 없는 값
+    ("clahe", {"f": object()}, None, None),
+    ("clahe", {}, np.zeros((4, 4, 3), np.uint8), None),                   # 컬러
+    ("clahe", {}, np.zeros((64, 64), np.float32), None),                  # dtype
+    ("clahe", {}, None, {"x": 0, "y": 0, "width": 0, "height": 5}),       # 빈 ROI
+    ("clahe", {}, None, {"x": 250, "y": 0, "width": 10, "height": 5}),    # 영상 밖
+    ("clahe", {}, None, {"x": 0, "y": 0, "width": 5}),                    # 키 누락
+], ids=["algorithm", "params_type", "nan", "object", "color", "dtype", "empty_roi", "roi_outside", "roi_keys"])
+def test_save_processing_run_rejects_bad_input(env, samples, algorithm, params, gray, roi):
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    gray = _processed(samples["normal"]) if gray is None else gray
+    with pytest.raises(ValidationError):
+        cases.save_processing_run(image_id, algorithm, params, gray, REGISTRAR, roi=roi)
+    assert "processing_runs" not in db.data
+
+
+def test_save_processing_run_rejects_size_mismatch_and_unknown_image(env, samples):
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(ValidationError):  # 처리 결과는 원본과 같은 크기여야 한다 (§3.1)
+        cases.save_processing_run(image_id, "clahe", {}, np.zeros((40, 40), np.uint8), REGISTRAR)
+    with pytest.raises(NotFoundError):
+        cases.save_processing_run("img_missing", "clahe", {}, _processed(samples["normal"]), REGISTRAR)
+
+
+def test_save_processing_run_firestore_failure_removes_file(env, samples):
+    db, root = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    db.fail_commit = True
+    with pytest.raises(StorageError):
+        cases.save_processing_run(image_id, "clahe", {}, _processed(samples["normal"]), REGISTRAR)
+    assert list((root / f"processed/{case_id}").glob("*.png")) == []  # 올린 결과 파일은 정리됨
+
+
+# =============================================================================
+# get_processing_runs (이력 탭, §4·§7)
+# =============================================================================
+
+def test_get_processing_runs_returns_newest_first(env, samples):
+    from datetime import datetime, timedelta, timezone
+
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    first = cases.save_processing_run(image_id, "clahe", {"clip_limit": 2.0}, _processed(samples["normal"]), REGISTRAR)
+    second = cases.save_processing_run(image_id, "median", {"kernel_size": 3}, samples["normal"], REGISTRAR)
+    base = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    db.data["processing_runs"][first]["created_at"] = base
+    db.data["processing_runs"][second]["created_at"] = base + timedelta(minutes=1)
+
+    runs = cases.get_processing_runs(image_id)
+    assert [r["run_id"] for r in runs] == [second, first]
+    assert runs[1]["algorithm"] == "clahe" and runs[1]["params"] == {"clip_limit": 2.0}
+    # 이력에서 결과를 다시 열 수 있다
+    assert np.array_equal(load_image(runs[1]["result_image_id"]), _processed(samples["normal"]))
+
+
+def test_get_processing_runs_only_for_that_image(env, samples):
+    _, image_a = save_case(_meta(), _png_bytes(samples["normal"]))
+    _, image_b = save_case(_meta(), _png_bytes(samples["dark"]))
+    cases.save_processing_run(image_a, "clahe", {}, _processed(samples["normal"]), REGISTRAR)
+    assert cases.get_processing_runs(image_b) == []
+
+
+def test_dev_mode_get_processing_runs(dev_env, monkeypatch):
+    monkeypatch.setattr(cases, "_DEV_RUNS", [])
+    monkeypatch.setattr(cases, "_DEV_REGISTERED_IMAGES", {})
+    image_id = search_cases(actor_uid=DEV_UID)[0]["image_id"]
+    run_id = cases.save_processing_run(image_id, "clahe", {}, load_image(image_id), DEV_UID)
+    assert [r["run_id"] for r in cases.get_processing_runs(image_id)] == [run_id]
+
+
+@pytest.mark.parametrize("image_id", ["img_missing", "", None], ids=["missing", "empty", "none"])
+def test_get_processing_runs_unknown_image_raises_not_found(env, image_id):
+    with pytest.raises(NotFoundError):
+        cases.get_processing_runs(image_id)
+
+
+def test_get_processing_runs_firestore_failure_raises_storage_error(env, monkeypatch):
+    from src.services import firebase_client
+
+    def broken():
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(firebase_client, "get_db", broken)
+    with pytest.raises(StorageError):
+        cases.get_processing_runs("img_any")

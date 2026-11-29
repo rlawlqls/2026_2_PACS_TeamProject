@@ -13,6 +13,7 @@ B·C·D는 load_image()가 돌려주는 (H,W) uint8만 쓰므로 원본이 DICOM
 
 import io
 import logging
+import math
 import uuid
 from datetime import datetime, timezone
 
@@ -487,16 +488,169 @@ def _created_sort_key(case: dict) -> float:
         return float("-inf")
 
 
+#: 뷰어가 저장할 수 있는 알고리즘 → 처리 함수 모듈 (B·C·D 소유). 버전은 모듈의 ALGORITHM_VERSION을 기록한다.
+PROCESSING_ALGORITHMS = {
+    "clahe": "src.processing.clahe",
+    "gaussian": "src.processing.gaussian",
+    "median": "src.processing.median",
+}
+
+# 개발 모드에서 저장한 처리 기록 (Firebase 없이 뷰어 저장·이력 확인용). 결과 영상은 _DEV_REGISTERED_IMAGES에 둔다.
+_DEV_RUNS: list[dict] = []
+
+
+def _algorithm_version(algorithm: str) -> str:
+    """처리 함수 모듈의 ALGORITHM_VERSION. 상수가 없는 모듈이면 "unversioned"로 남긴다."""
+    import importlib
+
+    module = importlib.import_module(PROCESSING_ALGORITHMS[algorithm])
+    version = getattr(module, "ALGORITHM_VERSION", None)
+    return version if isinstance(version, str) and version else "unversioned"
+
+
+def _validate_run_input(algorithm, params, processed_gray, roi) -> tuple[dict, dict | None]:
+    """save_processing_run 입력 검사. params·roi는 Firestore에 저장할 수 있는 새 dict로 돌려준다."""
+    if algorithm not in PROCESSING_ALGORITHMS:
+        raise ValidationError(f"지원하지 않는 처리 알고리즘입니다: {algorithm}")
+    if not isinstance(params, dict) or not all(isinstance(k, str) for k in params):
+        raise ValidationError("처리 설정(params)은 문자열 키를 가진 dict여야 합니다.")
+    clean_params = {}
+    for key, value in params.items():
+        if isinstance(value, np.generic):  # numpy 숫자 → 파이썬 숫자 (Firestore 저장용)
+            value = value.item()
+        if isinstance(value, (list, tuple)):
+            value = [v.item() if isinstance(v, np.generic) else v for v in value]
+        if not isinstance(value, (bool, int, float, str, list)) or (
+                isinstance(value, float) and not math.isfinite(value)):
+            raise ValidationError(f"처리 설정 '{key}' 값은 숫자·문자열·목록이어야 합니다.")
+        clean_params[key] = value
+    if not isinstance(processed_gray, np.ndarray) or processed_gray.ndim != 2 \
+            or processed_gray.dtype != np.uint8 or processed_gray.size == 0:
+        raise ValidationError("처리 결과 영상은 (H, W) 모양의 uint8 grayscale 배열이어야 합니다.")
+    if roi is None:
+        return clean_params, None
+    keys = ("x", "y", "width", "height")
+    if not isinstance(roi, dict) or set(roi) != set(keys) \
+            or not all(isinstance(roi[k], (int, np.integer)) and not isinstance(roi[k], bool) for k in keys):
+        raise ValidationError("ROI는 {'x','y','width','height'} 정수 dict여야 합니다.")
+    x, y, w, h = (int(roi[k]) for k in keys)
+    height, width = processed_gray.shape
+    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > width or y + h > height:
+        raise ValidationError("ROI가 영상 범위를 벗어났습니다.")
+    return clean_params, {"x": x, "y": y, "width": w, "height": h}
+
+
 def save_processing_run(image_id: str, algorithm: str, params: dict,
                         processed_gray: np.ndarray, actor_uid: str,
                         roi: dict | None = None) -> str:
-    """결과 파일 Storage 저장 + processing_runs Firestore 기록; 반환: run_id."""
-    raise NotImplementedError
+    """결과 파일 Storage 저장 + processing_runs Firestore 기록; 반환: run_id.
+
+    - 요청자는 그 케이스를 볼 수 있는 사람이어야 한다 (§6.1 영상 열람/처리).
+    - 결과는 `processed/{case_id}/{run_id}.png`에 새로 저장하고(덮어쓰지 않음) 원본은 건드리지 않는다.
+    - 결과 영상도 images 문서(kind="processed", parent_image_id=원본)로 남겨 load_image로 다시 열 수 있다.
+    - Firestore 기록이 실패하면 올린 파일을 지우고, 지우지 못하면 고아 로그에 남긴다 (§4).
+    """
+    _check_actor_uid(actor_uid)
+    clean_params, clean_roi = _validate_run_input(algorithm, params, processed_gray, roi)
+    run_id, result_image_id = _new_id("run_"), _new_id("img_")
+    version = _algorithm_version(algorithm)
+
+    if is_dev_mode():
+        if not _dev_image_exists(image_id):
+            raise NotFoundError("영상을 찾을 수 없습니다.")
+        if _dev_load_image(image_id).shape != processed_gray.shape:
+            raise ValidationError("처리 결과 영상의 크기가 원본과 다릅니다.")
+        _DEV_REGISTERED_IMAGES[result_image_id] = processed_gray.copy()
+        _DEV_RUNS.append({
+            "run_id": run_id, "case_id": None, "source_image_id": image_id,
+            "result_image_id": result_image_id, "algorithm": algorithm, "algorithm_version": version,
+            "params": clean_params, "roi": clean_roi, "actor_uid": actor_uid,
+            "created_at": datetime.now(timezone.utc),
+        })
+        return run_id
+
+    # 역할을 먼저 확인한다: 비활성·미등록 계정에는 영상이 있는지조차 알려 주지 않는다.
+    role = auth.get_user_role(actor_uid)
+    if not isinstance(image_id, str) or not image_id:
+        raise NotFoundError("영상을 찾을 수 없습니다.")
+    try:
+        db = firebase_client.get_db()
+        image_snap = db.collection("images").document(image_id).get()
+        source = (image_snap.to_dict() or {}) if image_snap.exists else None
+        case_id = (source or {}).get("case_id")
+        case_snap = db.collection("cases").document(case_id).get() if case_id else None
+    except AppError:
+        raise
+    except Exception as err:
+        raise StorageError("영상 정보를 불러오지 못했습니다.") from err
+    if source is None:
+        raise NotFoundError("영상을 찾을 수 없습니다.")
+    case = case_snap.to_dict() if case_snap is not None and case_snap.exists else None
+    if case is None:
+        raise NotFoundError("영상에 연결된 케이스가 없습니다.")
+    if not _can_view_case(role, actor_uid, case):
+        raise PermissionDeniedError("이 케이스의 영상을 처리·저장할 권한이 없습니다.")
+    height, width = processed_gray.shape
+    if (source.get("height"), source.get("width")) != (height, width):
+        raise ValidationError("처리 결과 영상의 크기가 원본과 다릅니다.")
+
+    # 1) 결과 파일 저장 (이미 있는 경로면 storage가 StorageError — 덮어쓰지 않음)
+    path = models.processed_path(case_id, run_id)
+    png = _encode_png(processed_gray)
+    storage.upload_image(path, png, "image/png")
+
+    # 2) Firestore: 결과 영상 문서 + 처리 기록을 한 번에
+    now = _server_timestamp()
+    image_doc: models.ImageDoc = {
+        "case_id": case_id, "kind": "processed", "parent_image_id": image_id,
+        "storage_path": path, "display_path": path, "source_format": "png", "mime_type": "image/png",
+        "width": int(width), "height": int(height), "byte_size": len(png),
+        "uploaded_by": actor_uid, "created_at": now,
+    }
+    run_doc: models.ProcessingRunDoc = {
+        "case_id": case_id, "source_image_id": image_id, "result_image_id": result_image_id,
+        "algorithm": algorithm, "algorithm_version": version, "params": clean_params,
+        "roi": clean_roi, "actor_uid": actor_uid, "created_at": now,
+    }
+    try:
+        batch = db.batch()
+        batch.set(db.collection("images").document(result_image_id), image_doc)
+        batch.set(db.collection("processing_runs").document(run_id), run_doc)
+        batch.commit()
+    except Exception as err:
+        _cleanup_uploaded([path])
+        raise StorageError("처리 결과를 저장하지 못했습니다. 올린 파일은 정리했습니다. 다시 시도해 주세요.") from err
+    return run_id
 
 
 def get_processing_runs(image_id: str) -> list[dict]:
-    """run 이력을 최신순 반환."""
-    raise NotImplementedError
+    """run 이력을 최신순 반환.
+
+    image_id는 처리 전 원본 영상(source_image_id)이다. 각 기록에 run_id를 넣어 돌려주고,
+    결과 영상은 load_image(record["result_image_id"])로 다시 열 수 있다 (이력 탭의 "결과 재열기", §7).
+    조회 권한(§6.1)은 이 함수를 부르는 쪽(D의 get_case_history 등)이 케이스 단위로 검사한다 (계약에 actor_uid 없음).
+    """
+    if not isinstance(image_id, str) or not image_id:
+        raise NotFoundError("영상을 찾을 수 없습니다.")
+    if is_dev_mode():
+        if not _dev_image_exists(image_id):
+            raise NotFoundError("영상을 찾을 수 없습니다.")
+        runs = [dict(run) for run in _DEV_RUNS if run["source_image_id"] == image_id]
+    else:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        try:
+            db = firebase_client.get_db()
+            if not db.collection("images").document(image_id).get().exists:
+                raise NotFoundError("영상을 찾을 수 없습니다.")
+            query = db.collection("processing_runs").where(filter=FieldFilter("source_image_id", "==", image_id))
+            runs = [{"run_id": snap.id, **(snap.to_dict() or {})} for snap in query.stream()]
+        except AppError:
+            raise
+        except Exception as err:
+            raise StorageError("처리 기록을 불러오지 못했습니다.") from err
+    runs.sort(key=_created_sort_key, reverse=True)  # 최신순 (색인 없이 파이썬에서 정렬)
+    return runs
 
 
 QUALITY_STATUSES = ("pass", "needs_check")  # C의 check_quality 반환값 (§4)
