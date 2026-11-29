@@ -5,6 +5,7 @@ A가 Day 0 선행 작업으로 만든 stub이다. 실제 구현은 D가 한다.
 
 import uuid
 
+from src.config import is_dev_mode
 from src.errors import (
     AppError,
     NotFoundError,
@@ -13,6 +14,19 @@ from src.errors import (
     ValidationError,
 )
 from src.services import auth, firebase_client
+
+
+#: 개발 모드에서 이력 조회를 부르면 내는 안내 (TEAM_CONTRACT §7.1)
+DEV_MODE_MESSAGE = (
+    "개발 모드에서는 케이스 이력을 불러오지 않습니다. "
+    "이력 조회는 실제 Firebase에 연결해 확인합니다 (TEAM_CONTRACT §7.1)."
+)
+
+
+def _reject_dev_mode() -> None:
+    """개발 모드에서는 Firestore에 접근하지 않고 명확한 안내를 반환한다."""
+    if is_dev_mode():
+        raise StorageError(DEV_MODE_MESSAGE)
 
 
 def _new_id(prefix: str) -> str:
@@ -130,6 +144,7 @@ def _can_view_history(role: str, actor_uid: str, case: dict) -> bool:
 
 def get_case_history(case_id: str, *, actor_uid: str) -> list[dict]:
     """업무 이벤트/메모/처리 기록을 최신순으로 반환."""
+    _reject_dev_mode()
     role = auth.get_user_role(actor_uid)
     if not isinstance(case_id, str) or not case_id.strip():
         raise NotFoundError("케이스를 찾을 수 없습니다.")
