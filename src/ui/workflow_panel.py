@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import streamlit as st
 
 from src.errors import AppError, StorageError
-from src.services import cases, reports
+from src.services import cases, reports, workflow
 from src.ui import style
 
 
@@ -101,6 +101,104 @@ def _render_history(history: list[dict]) -> None:
         )
 
 
+def _remember_error(err: Exception) -> None:
+    st.session_state["workflow_error"] = err
+
+
+def _assign(case_id: str, actor_uid: str) -> None:
+    reviewer_uid = str(st.session_state.get("workflow_reviewer_uid", "")).strip()
+    try:
+        workflow.assign_case(case_id, reviewer_uid, actor_uid)
+    except Exception as err:
+        _remember_error(err)
+        return
+    st.session_state["workflow_notice"] = "검토자를 배정했습니다."
+
+
+def _transition(case_id: str, action: str, actor_uid: str) -> None:
+    note = ""
+    if action == "request_recheck":
+        note = str(st.session_state.get("workflow_recheck_note", "")).strip()
+    try:
+        workflow.transition_case(case_id, action, actor_uid, note=note)
+    except Exception as err:
+        _remember_error(err)
+        return
+    st.session_state["workflow_notice"] = f"{ACTION_LABELS[action]} 작업을 저장했습니다."
+
+
+def _save_note(case_id: str, image_id: str, actor_uid: str) -> None:
+    content = str(st.session_state.get("workflow_note_content", "")).strip()
+    try:
+        note_id = reports.add_review_note(case_id, image_id, actor_uid, content)
+    except Exception as err:
+        _remember_error(err)
+        return
+    st.session_state["workflow_notice"] = f"검토 메모를 저장했습니다 ({note_id})."
+
+
+def _render_controls(case: dict, user: dict) -> None:
+    case_id = case["case_id"]
+    image_id = case.get("image_id")
+    status = case.get("status", "")
+    actor_uid = user.get("uid", "")
+    role = user.get("role", "")
+    is_assigned = case.get("assigned_reviewer_uid") == actor_uid
+
+    st.markdown("### 검토 작업")
+    if role == "admin" and status == "registered":
+        st.text_input(
+            "배정할 검토자 UID",
+            key="workflow_reviewer_uid",
+            help="사용자 관리 화면에 등록된 활성 reviewer의 UID를 입력합니다.",
+        )
+        st.button(
+            "검토자 배정",
+            key="workflow_assign",
+            type="primary",
+            on_click=_assign,
+            args=(case_id, actor_uid),
+        )
+
+    actions = available_actions(status, role, is_assigned)
+    if "request_recheck" in actions:
+        st.text_area(
+            "재검토 요청 사유",
+            key="workflow_recheck_note",
+            placeholder="확인이 필요한 이유를 입력해 주세요.",
+        )
+    for action in actions:
+        st.button(
+            ACTION_LABELS[action],
+            key=f"workflow_action_{action}",
+            type="primary" if action in {"start_review", "complete_review"} else "secondary",
+            on_click=_transition,
+            args=(case_id, action, actor_uid),
+        )
+
+    can_write_note = role == "admin" or (role == "reviewer" and is_assigned)
+    if can_write_note and image_id:
+        st.text_area(
+            "검토 메모",
+            key="workflow_note_content",
+            placeholder="영상이나 처리 결과를 확인한 내용을 입력해 주세요.",
+        )
+        st.button(
+            "메모 저장",
+            key="workflow_note_save",
+            on_click=_save_note,
+            args=(case_id, image_id, actor_uid),
+        )
+    elif can_write_note:
+        st.info("이 케이스에는 메모를 연결할 영상이 없습니다.")
+
+    if not actions and not (role == "admin" and status == "registered"):
+        if status == "completed":
+            st.info("검토가 완료된 케이스입니다.")
+        elif role == "reviewer" and not is_assigned:
+            st.info("배정된 검토자만 이 케이스의 상태를 변경할 수 있습니다.")
+
+
 def render() -> None:
     style.page_header("검토·이력", "업무 상태 변경, 메모, 처리·검토 이력")
 
@@ -126,6 +224,15 @@ def render() -> None:
         f"케이스 ID: {case_id} · 담당 검토자: "
         f"{case.get('assigned_reviewer_uid') or '미배정'}"
     )
+
+    notice = st.session_state.pop("workflow_notice", None)
+    if notice:
+        st.success(notice)
+    error = st.session_state.pop("workflow_error", None)
+    if error:
+        style.show_app_error(error)
+
+    _render_controls(case, user)
 
     try:
         history = reports.get_case_history(case_id, actor_uid=actor_uid)
