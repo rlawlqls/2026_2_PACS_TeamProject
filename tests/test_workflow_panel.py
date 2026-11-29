@@ -11,10 +11,7 @@ from src.ui import workflow_panel
 PANEL_SCRIPT = """
 import streamlit as st
 from src.ui import workflow_panel
-st.session_state.setdefault(
-    "auth_user",
-    {"uid": "uid_reviewer", "role": "reviewer", "display_name": "검토자"},
-)
+st.session_state.setdefault("auth_user", {"uid": "uid_reviewer", "role": "reviewer"})
 {setup}
 workflow_panel.render()
 """
