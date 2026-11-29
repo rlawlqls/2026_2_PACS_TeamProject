@@ -118,6 +118,16 @@ def _history_sort_key(record: dict) -> float:
         return float("-inf")
 
 
+def _can_view_history(role: str, actor_uid: str, case: dict) -> bool:
+    if role == "admin":
+        return True
+    if role == "registrar":
+        return case.get("registered_by") == actor_uid
+    if role == "reviewer":
+        return case.get("assigned_reviewer_uid") == actor_uid
+    return False
+
+
 def get_case_history(case_id: str, *, actor_uid: str) -> list[dict]:
     """업무 이벤트/메모/처리 기록을 최신순으로 반환."""
     role = auth.get_user_role(actor_uid)
@@ -129,7 +139,8 @@ def get_case_history(case_id: str, *, actor_uid: str) -> list[dict]:
         case_snapshot = db.collection("cases").document(case_id).get()
         if not case_snapshot.exists:
             raise NotFoundError("케이스를 찾을 수 없습니다.")
-        if role != "admin":
+        case = case_snapshot.to_dict() or {}
+        if not _can_view_history(role, actor_uid, case):
             raise PermissionDeniedError("이 케이스의 이력을 볼 권한이 없습니다.")
 
         history = [
