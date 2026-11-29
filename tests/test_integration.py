@@ -8,16 +8,21 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 
 APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
-TAB_LABELS = ["케이스 목록", "영상 등록", "뷰어·ROI", "자동 점검", "검토·이력"]
+CASE_TABS = ["영상 뷰어·ROI", "자동 점검", "검토·이력"]
 
 
-def test_app_runs_in_dev_mode_with_all_tabs(monkeypatch):
+def test_app_runs_in_dev_mode_list_then_case_screen(monkeypatch):
     monkeypatch.setenv("APP_ENV", "development")
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
 
     assert not at.exception
-    assert [tab.label for tab in at.tabs] == TAB_LABELS
     assert at.session_state["auth_user"]["role"] == "admin"
+    assert len(at.tabs) == 0                                  # 처음은 케이스 목록 화면
+    opener = next(b for b in at.button if b.key and b.key.startswith("case_list_open_"))
+    opener.click().run()                                      # 케이스 화면
+    at.button(key="case_view_work").click().run()             # 작업 화면 = 그 케이스의 탭
+    assert not at.exception
+    assert [tab.label for tab in at.tabs] == CASE_TABS
     assert at.session_state["selected_image_id"].startswith("img_")
 
 

@@ -1,4 +1,4 @@
-"""앱 진입점: 로그인 확인 → 탭 구조 (A 소유, TEAM_CONTRACT §2·§7).
+"""앱 진입점: 로그인 확인 → 케이스 목록 / 케이스 화면 / 작업 화면 / 등록 화면 (A 소유, TEAM_CONTRACT §2·§7).
 
 실행: streamlit run app.py
 각 탭의 내용은 src/ui/*.py의 render()가 그린다. 탭 담당자는 이 파일을 고치지 않는다.
@@ -7,7 +7,7 @@
 import streamlit as st
 
 from src.config import DEV_USER, is_dev_mode
-from src.ui import case_list, login, quality_panel, register, style, viewer, workflow_panel
+from src.ui import case_list, case_view, case_work, login, quality_panel, register, style, viewer, workflow_panel
 
 st.set_page_config(page_title="영상 품질 자동 점검", page_icon="🩻", layout="wide")
 style.apply_global_style()
@@ -38,14 +38,28 @@ else:
 if dev_mode:
     style.dev_mode_banner()
 
-TABS = [
-    ("케이스 목록", case_list.render),       # A
-    ("영상 등록", register.render),          # A
-    ("뷰어·ROI", viewer.render),             # B
+
+# ── 화면 흐름 (아림 HTML 설계) ────────────────────────────────────────────────
+# 케이스 목록 ─[열기]→ 케이스 화면(진행 단계·영상·작업) ─[검토 시작 / 작업 화면 열기]→ 작업 화면
+# 작업 화면 = 그 케이스의 영상 뷰어·ROI(B) · 자동 점검(C) · 검토·이력(D) 탭
+# [+ 케이스 등록] → 등록 화면 → [이 케이스 열기] → 케이스 화면
+# 화면 상태는 session_state["nav_screen"] ("list" | "case" | "work" | "register")에 둔다.
+
+WORK_TABS = [
+    ("영상 뷰어·ROI", viewer.render),        # B
     ("자동 점검", quality_panel.render),     # C
     ("검토·이력", workflow_panel.render),    # D
 ]
 
-for tab, (_, render_tab) in zip(st.tabs([name for name, _ in TABS]), TABS):
-    with tab:
-        render_tab()
+screen = st.session_state.get("nav_screen", "list")
+if screen == "register" and user.get("role") in ("registrar", "admin"):
+    register.render()
+elif screen == "case":
+    case_view.render()
+elif screen == "work":
+    if case_work.render():
+        for tab, (_, render_tab) in zip(st.tabs([name for name, _ in WORK_TABS]), WORK_TABS):
+            with tab:
+                render_tab()
+else:
+    case_list.render()

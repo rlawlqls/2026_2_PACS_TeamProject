@@ -103,6 +103,26 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 .pacs-user {{ font-weight: 650; }}
 .pacs-role {{ color: var(--pacs-muted); font-size: 13px; margin-left: 4px; }}
 .pacs-who {{ white-space: nowrap; }}
+.pacs-row-head {{ font-size: 12px; color: #697B8D; font-weight: 600; }}
+/* 흰 카드 패널 (style.card()): 표시용 빈 칸으로 그 카드만 골라 흰 바탕을 준다 */
+.element-container:has(.pacs-card-mark) {{ display: none; }}
+.stApp [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-card-mark) {{
+  background: #FFFFFF; border-color: var(--pacs-border) !important; border-radius: 12px;
+}}
+/* 목록 한 줄: 아래 구분선, 세로 가운데 정렬 */
+[data-testid="stHorizontalBlock"]:has(.pacs-row-cell) {{
+  align-items: center; border-top: 1px solid #EDF1F4; padding-top: 8px; margin-top: -4px;
+}}
+.pacs-row-cell {{ line-height: 1.45; }}
+/* 케이스 상세: 제목 줄과 진행 단계 */
+.pacs-detail-head {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+.pacs-detail-title {{ font-size: 20px; font-weight: 700; }}
+.stApp ol.pacs-steps {{ list-style: none; margin: 4px 0 8px; padding: 0 !important; display: flex; gap: 8px;
+                      flex-wrap: wrap; }}
+.stApp ol.pacs-steps li.pacs-step {{ margin: 0 !important; padding: 6px 14px !important; white-space: nowrap; width: auto;
+             border-radius: 8px; font-size: 13px; border: 1px solid #BECBD7; background: #FFFFFF; color: var(--pacs-muted); }}
+.stApp ol.pacs-steps li.pacs-step.now {{ border-color: var(--pacs-blue); background: var(--pacs-blue-bg); color: var(--pacs-blue-dark); }}
+.stApp ol.pacs-steps li.pacs-step.done {{ border-color: var(--pacs-green); background: var(--pacs-green-bg); color: var(--pacs-green); }}
 /* 헤더 옆 로그아웃 버튼: 헤더와 세로 가운데를 맞추고 글자가 꺾이지 않게 한다 */
 /* (헤더 높이 60px, 버튼 40px → 버튼을 10px 내린다) */
 [data-testid="stHorizontalBlock"]:has(.pacs-header) > [data-testid="column"]:last-child button {{
@@ -219,6 +239,13 @@ def app_header(user: dict, dev_mode: bool = False) -> None:
 """,
         unsafe_allow_html=True,
     )
+
+
+def card():
+    """흰 카드 패널 (테두리 + 흰 바탕). 사용: ``with style.card(): ...``"""
+    box = st.container(border=True)
+    box.markdown('<span class="pacs-card-mark"></span>', unsafe_allow_html=True)
+    return box
 
 
 def page_header(title: str, caption: str = "") -> None:
