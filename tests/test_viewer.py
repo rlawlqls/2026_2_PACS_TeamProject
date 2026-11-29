@@ -540,3 +540,26 @@ def test_viewer_switches_between_images_of_different_sizes(monkeypatch):
     assert at.number_input(key="roi_x").value == 8 and at.number_input(key="roi_width").value == 16
     assert at.slider(key="viewer_zoom").value == 1.0
     assert "영상 크기 33×40px" in _texts(at)
+
+
+# ---------------------------------------------------------------------------
+# Gaussian 설정 안내 (PR #48 리뷰 반영)
+# ---------------------------------------------------------------------------
+
+def test_gaussian_notice_only_for_strong_kernels():
+    assert [k for k in (3, 5, 7, 9, 11, 13, 15) if viewer.gaussian_notice(k)] == [9, 11, 13, 15]
+    assert "흐려질 수 있습니다" in viewer.gaussian_notice(9)
+    assert "sigma가 작으면 거의 흐려지지 않습니다" in viewer.GAUSSIAN_SIGMA_HELP
+
+
+def test_viewer_shows_gaussian_notice_for_large_kernel(dev_viewer):
+    at = dev_viewer
+    at.selectbox(key="viewer_algorithm").set_value(viewer.ALGORITHM_LABELS["gaussian"]).run()
+    assert "많이 흐려질 수 있습니다" not in _texts(at)        # 기본값 5
+
+    at.select_slider(key="viewer_gaussian_kernel").set_value(9).run()
+    assert "많이 흐려질 수 있습니다" in _texts(at)
+    assert at.slider(key="viewer_gaussian_sigma").help == viewer.GAUSSIAN_SIGMA_HELP
+
+    at.select_slider(key="viewer_gaussian_kernel").set_value(7).run()
+    assert "많이 흐려질 수 있습니다" not in _texts(at)
