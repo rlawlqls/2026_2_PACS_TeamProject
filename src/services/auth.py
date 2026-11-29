@@ -132,6 +132,27 @@ def display_names(uids) -> dict:
     return names
 
 
+def list_reviewers() -> list[tuple[str, str]]:
+    """배정할 수 있는 검토자 [(uid, 이름)] — 활성 reviewer만, 이름순 (A 내부 도우미, 케이스 상세의 배정 칸용).
+
+    배정 권한(admin)은 D의 assign_case가 다시 검사한다. 읽기에 실패하면 빈 목록 (화면이 멈추지 않게).
+    """
+    from src.config import is_dev_mode
+
+    if is_dev_mode():
+        return []
+    try:
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        query = firebase_client.get_db().collection("users").where(filter=FieldFilter("role", "==", "reviewer"))
+        found = [(snap.id, (snap.to_dict() or {})) for snap in query.stream()]
+    except Exception as err:
+        logger.error("검토자 목록 조회 실패: %s", type(err).__name__)
+        return []
+    reviewers = [(uid, str(doc.get("display_name") or uid)) for uid, doc in found if doc.get("active") is True]
+    return sorted(reviewers, key=lambda item: item[1])
+
+
 def get_user_role(uid: str) -> str:
     """users/{uid}.role ('registrar'/'reviewer'/'admin'); 문서가 없거나 active가 false면 PermissionDeniedError."""
     return _load_user(uid)["role"]

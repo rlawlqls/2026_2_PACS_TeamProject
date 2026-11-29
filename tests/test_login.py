@@ -47,7 +47,7 @@ def test_login_success_opens_app_with_role(prod):
     _submit(at, "reviewer@pacs.test", "right-pw")
     assert not at.exception
     assert at.session_state["auth_user"] == REVIEWER
-    assert len(at.tabs) == 5
+    assert any(e.value == "케이스 목록" for e in at.subheader)  # 로그인하면 케이스 목록 화면
     assert any("테스트 검토자" in m.value for m in at.markdown)  # 헤더에 이름
 
 
@@ -56,20 +56,20 @@ def test_logout_clears_session_and_returns_to_login(prod):
     at.session_state["auth_user"] = dict(REVIEWER)
     at.session_state["selected_case_id"] = "case_old"
     at.run()
-    assert len(at.tabs) == 5
+    assert any(e.value == "케이스 목록" for e in at.subheader)
 
     next(b for b in at.button if b.label == "로그아웃").click()
     at.run()
     assert not at.exception
     assert "auth_user" not in at.session_state
     assert "selected_case_id" not in at.session_state  # 이전 사용자의 선택이 남지 않는다
-    assert len(at.tabs) == 0 and any(b.label == "로그인" for b in at.button)
+    assert not any(e.value == "케이스 목록" for e in at.subheader) and any(b.label == "로그인" for b in at.button)
 
 
 def test_dev_mode_skips_login_and_hides_logout(monkeypatch):
     monkeypatch.setenv("APP_ENV", "development")
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
-    assert not at.exception and len(at.tabs) == 5
+    assert not at.exception and any(e.value == "케이스 목록" for e in at.subheader)
     assert not any(b.label == "로그아웃" for b in at.button)
 
 

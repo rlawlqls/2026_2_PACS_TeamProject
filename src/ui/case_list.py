@@ -1,11 +1,12 @@
 """케이스 목록 화면 (A 소유, TEAM_CONTRACT §7). 외부에는 render()만 내보낸다.
 
-여기서 고른 케이스가 st.session_state["selected_case_id"], ["selected_image_id"]에 저장되고,
-다른 탭은 이 두 키로 선택된 케이스·영상을 알 수 있다.
-이 탭 전용 session_state 키는 case_list_ 접두사를 쓴다 (업무 구분·검색어).
+로그인하면 처음 보이는 화면이다. 흐름 (아림 HTML 설계):
+  케이스 목록 ─[열기]→ 케이스 화면(진행 단계·작업, 그 케이스의 뷰어·자동 점검·검토)
+  [+ 케이스 등록] → 등록 화면 → 등록이 끝나면 그 케이스 화면
+[열기]는 탭 공유 키(§7) selected_case_id·selected_image_id를 정하고 화면을 "case"로 바꾼다.
+이 탭 전용 session_state 키는 case_list_ 접두사, 화면 전환은 app.py의 nav_screen 키를 쓴다.
 """
 
-import hashlib
 import html
 
 import streamlit as st
@@ -15,84 +16,163 @@ from src.services import auth
 from src.services.cases import search_cases
 from src.ui import style
 
-
-# 처리할 업무 / 완료된 업무 구분 (§7). 업무 상태(§6.2) 기준이며 자동 점검 결과와는 무관하다.
-WORK_GROUPS = ["처리할 업무", "완료된 업무", "전체"]
-DONE_STATUSES = ("completed",)
+# 업무 구분 (§7 처리할 업무/완료된 업무 + 재검토 요청). 업무 상태(§6.2) 기준이며 자동 점검 결과와는 무관하다.
+WORK_GROUPS = {
+    "처리할 업무": ("registered", "assigned", "reviewing"),
+    "재검토 요청": ("needs_review",),
+    "완료된 업무": ("completed",),
+    "전체": None,
+}
+REGISTER_ROLES = ("registrar", "admin")
+ROW_WIDTHS = [2.4, 1, 1.4, 1.1, 1.1, 0.9]
+ROW_TITLES = ["케이스", "검사 종류", "담당 검토자", "업무 상태", "자동 점검", ""]
 
 
 def _filter_by_work(cases: list[dict], group: str) -> list[dict]:
-    """처리할 업무 = 완료 전 상태 전부, 완료된 업무 = completed. 모르는 구분이면 전체."""
-    if group == "처리할 업무":
-        return [c for c in cases if c.get("status") not in DONE_STATUSES]
-    if group == "완료된 업무":
-        return [c for c in cases if c.get("status") in DONE_STATUSES]
-    return list(cases)
+    """업무 구분에 맞는 케이스만. 모르는 구분이면 전체."""
+    statuses = WORK_GROUPS.get(group)
+    return list(cases) if statuses is None else [c for c in cases if c.get("status") in statuses]
 
 
-def _option_labels(cases: list[dict]) -> dict:
-    """선택 상자에 보일 문구 → 케이스. 표시명·설명이 같은 케이스가 있으면 뒤에 번호를 붙여 구분한다."""
-    by_label = {}
+def _work_counts(cases: list[dict]) -> dict:
+    return {group: len(_filter_by_work(cases, group)) for group in WORK_GROUPS}
+
+
+def _row_cells(case: dict, names: dict) -> list[str]:
+    """§7 목록 필수 정보(케이스 ID·검사 종류·담당자·업무 상태·자동 점검 상태)를 줄 하나의 칸 HTML로.
+
+    Streamlit을 쓰지 않아 테스트에서 바로 부를 수 있다. 사용자 입력 값은 모두 HTML 이스케이프한다.
+    """
+    reviewer = case.get("assigned_reviewer_uid")
+    who = html.escape(names.get(reviewer, "(알 수 없음)")) if reviewer else "배정 전"
+    label = html.escape(str(case.get("case_label", "")))
+    desc = html.escape(str(case.get("description", "")))
+    return [
+        f'<b>{label}</b><br><span class="pacs-caption">{desc}</span>',
+        html.escape(str(case.get("exam_type", ""))),
+        who,
+        style.status_badge(case["status"]),
+        style.quality_badge(case.get("latest_quality_status")),
+    ]
+
+
+def _empty_message(role: str | None, query: str, group: str) -> str:
+    """목록이 비었을 때 안내. 검색어가 없으면 역할별 조회 범위(§6.1)를 알려 줘 고장처럼 보이지 않게 한다."""
+    if query.strip() or group in ("완료된 업무", "재검토 요청"):
+        return "조건에 맞는 케이스가 없습니다. 업무 구분이나 필터를 바꿔 보세요."
+    if role == "reviewer":
+        return ("검토자는 배정받은 케이스만 보입니다. 아직 배정된 케이스가 없어요. "
+                "관리자가 케이스를 열어 배정하면 여기에 나타납니다.")
+    if role == "registrar":
+        return "접수 담당자는 본인이 등록한 케이스만 보입니다. [+ 케이스 등록]으로 검사를 등록해 보세요."
+    return "등록된 케이스가 없습니다. [+ 케이스 등록]으로 검사를 등록해 보세요."
+
+
+def _open(case: dict) -> None:
+    """[열기]: 그 케이스를 고르고(§7 공유 키) 케이스 화면으로 간다. 콜백이라 화면을 그리기 전에 바뀐다."""
+    st.session_state["selected_case_id"] = case["case_id"]
+    st.session_state["selected_image_id"] = case["image_id"]
+    st.session_state["nav_screen"] = "case"
+
+
+def _go_register() -> None:
+    st.session_state["nav_screen"] = "register"
+
+
+ALL = "전체"
+EXAM_OPTIONS = {ALL: ALL, "X-ray": "X-ray", "CT": "CT", "MRI": "MRI", "기타": "Other"}  # 화면 → 저장값 (§3.3)
+QUALITY_OPTIONS = {ALL: "any", "점검 전": None, "경고 없음": "pass", "확인 필요": "needs_check"}
+UNASSIGNED = "배정 전"
+
+
+def _case_options(cases: list[dict]) -> dict:
+    """케이스 고르는 칸의 문구 → case_id. 표시명·설명이 같으면 번호를 붙여 구분한다."""
+    options = {}
     for case in cases:
         base = f'{case.get("case_label", "")} · {case.get("description", "")}'
         label, n = base, 2
-        while label in by_label:
+        while label in options:
             label, n = f"{base} ({n})", n + 1
-        by_label[label] = case
-    return by_label
+        options[label] = case["case_id"]
+    return options
+
+
+def _apply_filters(cases: list[dict], *, case_id: str | None, exam: str, reviewer: str | None,
+                   quality: str) -> list[dict]:
+    """고르는 칸으로 거른다. reviewer는 uid, "" 이면 배정 전, None이면 전체. quality "any"면 전체."""
+    out = []
+    for c in cases:
+        if case_id and c["case_id"] != case_id:
+            continue
+        if exam != ALL and c.get("exam_type") != exam:
+            continue
+        if reviewer is not None and (c.get("assigned_reviewer_uid") or "") != reviewer:
+            continue
+        if quality != "any" and c.get("latest_quality_status") != quality:
+            continue
+        out.append(c)
+    return out
+
+
+def _pick_group(group: str) -> None:
+    st.session_state["case_list_group"] = group
 
 
 def render() -> None:
-    style.page_header("케이스 목록", "선택한 케이스는 뷰어·자동 점검·검토 탭에서 함께 사용됩니다.")
-
-    group_col, query_col = st.columns([1, 2])
-    with group_col:
-        group = st.radio("업무 구분", WORK_GROUPS, horizontal=True, key="case_list_group")
-    with query_col:
-        query = st.text_input("검색", key="case_list_query", placeholder="케이스 표시명 또는 검사 설명 (예: LIDC, CHEST)")
+    user = st.session_state.get("auth_user", {})
+    title_col, add_col = st.columns([5, 1])
+    with title_col:
+        style.page_header("케이스 목록", "케이스를 열어 배정·검토·영상 처리를 진행합니다.")
+    if user.get("role") in REGISTER_ROLES:
+        add_col.button(r"\+ 케이스 등록", type="primary", key="case_list_add", use_container_width=True,
+                       on_click=_go_register)
 
     try:
-        # 로그인한 사용자의 uid로 조회 범위를 검사한다 (§6.1). app.py가 로그인 후에만 탭을 그린다.
-        actor_uid = st.session_state.get("auth_user", {}).get("uid", "")
-        cases = _filter_by_work(search_cases(query, actor_uid=actor_uid), group)
+        # 로그인한 사용자의 uid로 조회 범위를 검사한다 (§6.1). app.py가 로그인 후에만 이 화면을 그린다.
+        found = search_cases(actor_uid=user.get("uid", ""))
     except AppError as err:
         style.show_app_error(err)
         return
+    names = auth.display_names(c.get("assigned_reviewer_uid") for c in found)
 
-    if not cases:
-        st.info("조건에 맞는 케이스가 없습니다. 업무 구분이나 검색어를 바꿔 보세요.")
-        return
+    # 고르는 칸: 케이스(글자를 치면 줄어든다) · 검사 종류 · 담당 검토자
+    by_case = _case_options(found)
+    reviewer_options = {ALL: None, UNASSIGNED: ""}
+    for uid in sorted({c.get("assigned_reviewer_uid") for c in found if c.get("assigned_reviewer_uid")},
+                      key=lambda u: names.get(u, u)):
+        label, n = names.get(uid, uid), 2
+        while label in reviewer_options:
+            label, n = f"{names.get(uid, uid)} ({n})", n + 1
+        reviewer_options[label] = uid
+    case_col, exam_col, reviewer_col, quality_col = st.columns([2.2, 1, 1.2, 1.1])
+    picked_case = case_col.selectbox("케이스", [ALL, *by_case], key="case_list_f_case")
+    exam = EXAM_OPTIONS[exam_col.selectbox("검사 종류", list(EXAM_OPTIONS), key="case_list_f_exam")]
+    picked_reviewer = reviewer_col.selectbox("담당 검토자", list(reviewer_options), key="case_list_f_reviewer")
+    quality_label = quality_col.selectbox("자동 점검", list(QUALITY_OPTIONS), key="case_list_f_quality")
 
-    by_label = _option_labels(cases)  # 화면 문구 → 케이스
-    options = list(by_label)
-    # 다른 탭(예: 영상 등록)에서 고른 케이스가 있으면 그것을 기본 선택으로 둔다.
-    current = st.session_state.get("selected_case_id")
-    current_index = next((i for i, label in enumerate(options) if by_label[label]["case_id"] == current), 0)
-    # 검색·업무 구분으로 목록이 바뀌면 이전 선택값이 새 목록에 없을 수 있다. 목록 구성마다 다른 키를 써서
-    # 선택 상자를 새로 만들고(기본값 = 현재 선택 또는 첫 줄), 목록이 그대로면 사용자의 선택을 유지한다.
-    list_key = hashlib.md5("|".join(options).encode()).hexdigest()[:12]
-    picked = st.selectbox("케이스 선택", options=options, index=current_index, key=f"case_list_pick_{list_key}")
-    selected = by_label[picked]
-    st.session_state["selected_case_id"] = selected["case_id"]
-    st.session_state["selected_image_id"] = selected["image_id"]
+    # 업무 구분: 칸 자체를 누르는 버튼 (건수 포함)
+    group = st.session_state.get("case_list_group", "처리할 업무")
+    if group not in WORK_GROUPS:
+        group = "처리할 업무"
+    filtered = _apply_filters(found, case_id=by_case.get(picked_case), exam=exam,
+                              reviewer=reviewer_options.get(picked_reviewer), quality="any")
+    counts = _work_counts(filtered)
+    for col, name in zip(st.columns([1, 1, 1, 1, 1.6]), WORK_GROUPS):
+        col.button(f"{name}  {counts[name]}", key=f"case_list_group_{name}", use_container_width=True,
+                   type="primary" if name == group else "secondary", on_click=_pick_group, args=(name,))
 
-    st.caption(f"{group} {len(cases)}건")
-    st.markdown(_cases_table(cases, auth.display_names(c.get("assigned_reviewer_uid") for c in cases)),
-                unsafe_allow_html=True)
-
-
-def _cases_table(cases: list[dict], names: dict) -> str:
-    """§7 목록 필수 정보(케이스 ID·검사 종류·담당자·업무 상태·자동 점검 상태)를 markdown 표로.
-
-    Streamlit을 쓰지 않아 테스트에서 바로 부를 수 있다. 값은 모두 HTML 이스케이프한다.
-    (st.dataframe 대신 markdown 표: 상태를 색 배지로 보여 주기 위해)
-    """
-    rows = ["| 케이스 | 검사 종류 | 담당 검토자 | 업무 상태 | 자동 점검 |", "|---|---|---|---|---|"]
-    for c in cases:
-        reviewer = c.get("assigned_reviewer_uid")
-        who = html.escape(names.get(reviewer, "(알 수 없음)")) if reviewer else "배정 전"
-        rows.append(
-            f'| {html.escape(str(c.get("case_label", "")))} | {html.escape(str(c.get("exam_type", "")))} '
-            f'| {who} | {style.status_badge(c["status"])} | {style.quality_badge(c.get("latest_quality_status"))} |'
-        )
-    return "\n".join(rows)
+    cases = _filter_by_work(_apply_filters(filtered, case_id=None, exam=ALL, reviewer=None,
+                                           quality=QUALITY_OPTIONS[quality_label]), group)
+    with style.card():
+        if not cases:
+            narrowed = picked_case != ALL or exam != ALL or picked_reviewer != ALL or quality_label != ALL
+            st.info(_empty_message(user.get("role"), "필터" if narrowed else "", group))
+            return
+        for col, title in zip(st.columns(ROW_WIDTHS), ROW_TITLES):
+            col.markdown(f'<span class="pacs-row-head">{title}</span>', unsafe_allow_html=True)
+        for case in cases:
+            row = st.columns(ROW_WIDTHS)
+            for col, cell in zip(row, _row_cells(case, names)):
+                col.markdown(f'<div class="pacs-row-cell">{cell}</div>', unsafe_allow_html=True)
+            row[-1].button("열기", key=f"case_list_open_{case['case_id']}", use_container_width=True,
+                           on_click=_open, args=(case,))
