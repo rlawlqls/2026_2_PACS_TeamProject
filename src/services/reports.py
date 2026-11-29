@@ -93,6 +93,53 @@ def add_review_note(case_id: str, image_id: str,
         raise StorageError("검토 메모를 저장하지 못했습니다.") from err
 
 
-def get_case_history(case_id: str) -> list[dict]:
-    """업무 이벤트/메모/처리 기록을 조회 가능한 형태로 반환."""
-    raise NotImplementedError
+def _case_records(db, collection_name: str, case_id: str,
+                  record_type: str) -> list[dict]:
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    query = db.collection(collection_name).where(
+        filter=FieldFilter("case_id", "==", case_id)
+    )
+    return [
+        {
+            "record_type": record_type,
+            "record_id": snapshot.id,
+            **(snapshot.to_dict() or {}),
+        }
+        for snapshot in query.stream()
+    ]
+
+
+def _history_sort_key(record: dict) -> float:
+    created_at = record.get("created_at")
+    try:
+        return created_at.timestamp()
+    except (AttributeError, TypeError, ValueError, OSError):
+        return float("-inf")
+
+
+def get_case_history(case_id: str, *, actor_uid: str) -> list[dict]:
+    """업무 이벤트/메모/처리 기록을 최신순으로 반환."""
+    role = auth.get_user_role(actor_uid)
+    if not isinstance(case_id, str) or not case_id.strip():
+        raise NotFoundError("케이스를 찾을 수 없습니다.")
+
+    try:
+        db = firebase_client.get_db()
+        case_snapshot = db.collection("cases").document(case_id).get()
+        if not case_snapshot.exists:
+            raise NotFoundError("케이스를 찾을 수 없습니다.")
+        if role != "admin":
+            raise PermissionDeniedError("이 케이스의 이력을 볼 권한이 없습니다.")
+
+        history = [
+            *_case_records(db, "case_events", case_id, "case_event"),
+            *_case_records(db, "review_notes", case_id, "review_note"),
+            *_case_records(db, "processing_runs", case_id, "processing_run"),
+        ]
+        history.sort(key=_history_sort_key, reverse=True)
+        return history
+    except AppError:
+        raise
+    except Exception as err:
+        raise StorageError("케이스 이력을 불러오지 못했습니다.") from err
