@@ -254,13 +254,25 @@ def dev_app(monkeypatch):
 
 
 def choose_case(at: AppTest, sample: str) -> None:
-    """케이스 목록 탭의 선택 상자에서 샘플 케이스를 고른다 (화면에는 '라벨 · 설명'으로 보인다).
+    """샘플 케이스를 고르고 자동 점검 탭이 보이게 한다.
 
-    AppTest(1.32)는 format_func가 있는 선택 상자의 값을 다음 실행에 그대로 넘기지 못하므로,
-    실행할 때마다 다시 고른다.
+    - 새 화면 흐름(#68): 목록 [열기] → 케이스 화면 [작업 화면 열기]. 이미 작업 화면이면 그대로 둔다
+      (선택은 세션에 유지된다).
+    - 예전 흐름: 케이스 목록 탭의 '케이스 선택' 상자. AppTest(1.32)는 format_func가 있는 선택 상자의
+      값을 다음 실행에 넘기지 못하므로 실행할 때마다 다시 고른다.
     """
-    box = next(s for s in at.selectbox if s.label == "케이스 선택")
-    box.select_index(next(i for i, option in enumerate(box.options) if option.endswith(f"({sample})")))
+    keys = {b.key for b in at.button if b.key}
+    open_key = f"case_list_open_case_dev_{sample}"
+    if open_key in keys:
+        at.button(key=open_key).click().run()
+        keys = {b.key for b in at.button if b.key}
+    if "case_view_work" in keys:
+        at.button(key="case_view_work").click()
+        return
+    boxes = [s for s in at.selectbox if s.label == "케이스 선택"]
+    if boxes:
+        box = boxes[0]
+        box.select_index(next(i for i, option in enumerate(box.options) if option.endswith(f"({sample})")))
 
 
 def select_case(at: AppTest, sample: str) -> AppTest:
