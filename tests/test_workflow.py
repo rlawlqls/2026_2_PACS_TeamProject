@@ -515,6 +515,22 @@ def test_get_case_history_rejects_missing_case(case_history_db):
         get_case_history("case_missing", actor_uid="uid_admin")
 
 
+def test_get_case_history_rejects_dev_mode_with_clear_message(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+
+    def no_db():
+        raise AssertionError("개발 모드에서는 Firestore에 연결하지 않아야 한다")
+
+    monkeypatch.setattr("src.services.firebase_client.get_db", no_db)
+    with pytest.raises(StorageError) as info:
+        get_case_history("case_dev_normal", actor_uid="dev-admin")
+
+    assert str(info.value) == (
+        "개발 모드에서는 케이스 이력을 불러오지 않습니다. "
+        "이력 조회는 실제 Firebase에 연결해 확인합니다 (TEAM_CONTRACT §7.1)."
+    )
+
+
 # --- 역할 확인은 auth.get_user_role 기준 (§6.1) -------------------------------
 
 def test_workflow_uses_auth_get_user_role(workflow_db, monkeypatch):
