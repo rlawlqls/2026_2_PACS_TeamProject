@@ -29,7 +29,6 @@ REQUEST_TIMEOUT = 10  # 초
 
 LOGIN_FAILED = "이메일 또는 비밀번호가 올바르지 않습니다."
 LOGIN_UNAVAILABLE = "지금은 로그인할 수 없습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요."
-DELETED_USER = "(삭제된 사용자)"
 
 MIN_PASSWORD_LENGTH = 8
 MAX_NAME_LENGTH = 40
@@ -150,10 +149,7 @@ def display_names(uids) -> dict:
         db = firebase_client.get_db()
         for uid in wanted:
             snap = db.collection("users").document(uid).get()
-            if not snap.exists:
-                names[uid] = DELETED_USER  # 관리자가 지운 계정 (delete_user, v2.8)
-                continue
-            name = (snap.to_dict() or {}).get("display_name")
+            name = (snap.to_dict() or {}).get("display_name") if snap.exists else None
             if isinstance(name, str) and name.strip():
                 names[uid] = name.strip()
     except Exception as err:
@@ -289,11 +285,36 @@ def create_user(email: str, display_name: str, role: str, temp_password: str, *,
     return uid
 
 
-def delete_user(uid: str, *, actor_uid: str) -> None:
-    """admin만. Firebase Auth 계정과 users/{uid}를 지운다 (§4 v2.8).
+#: 사람 uid를 담는 업무 기록 (컬렉션, 필드). 하나라도 있으면 그 계정은 지우지 않는다 (§4 v2.8 delete_user).
+RECORD_FIELDS = (
+    ("cases", "registered_by"),
+    ("cases", "assigned_reviewer_uid"),
+    ("case_events", "actor_uid"),
+    ("review_notes", "author_uid"),
+    ("reports", "author_uid"),
+    ("processing_runs", "actor_uid"),
+    ("quality_checks", "actor_uid"),
+)
+HAS_RECORDS = "업무 기록(케이스 등록·배정, 이력, 메모·리포트, 처리·점검)이 있는 계정은 삭제할 수 없습니다. 퇴사자는 [비활성화]를 쓰세요."
 
+
+def _has_records(db, uid: str) -> bool:
+    """이 uid가 업무 기록 어디에든 남아 있으면 True (== 조건 + 1개만 확인, 복합 색인 불필요)."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    for collection, field in RECORD_FIELDS:
+        query = db.collection(collection).where(filter=FieldFilter(field, "==", uid)).limit(1)
+        if any(True for _ in query.stream()):
+            return True
+    return False
+
+
+def delete_user(uid: str, *, actor_uid: str) -> None:
+    """admin만. 업무 기록이 하나도 없는 계정(잘못 만든 계정 등)만 Auth 계정과 users/{uid}를 지운다 (§4 v2.8).
+
+    기록이 있으면 ValidationError(HAS_RECORDS) — 지운 UID가 기록에 남아 고립되지 않게 한다. 퇴사자는 비활성화.
     자기 자신 → ValidationError, 없는 uid → NotFoundError. 로그인 계정을 먼저 지워, 중간에 실패해도
-    지운 사람이 다시 로그인할 수 없게 한다. 그 사람이 남긴 케이스·이력의 uid는 그대로 둔다.
+    지운 사람이 다시 로그인할 수 없게 한다.
     """
     _require_admin(actor_uid)
     if uid == actor_uid:
@@ -301,16 +322,45 @@ def delete_user(uid: str, *, actor_uid: str) -> None:
     if not isinstance(uid, str) or not uid.strip():
         raise NotFoundError("사용자를 찾을 수 없습니다.")
     try:
-        ref = firebase_client.get_db().collection("users").document(uid)
+        db = firebase_client.get_db()
+        ref = db.collection("users").document(uid)
         if not ref.get().exists:
             raise NotFoundError("사용자를 찾을 수 없습니다.")
+        if _has_records(db, uid):
+            raise ValidationError(HAS_RECORDS)
         _delete_auth_user(uid)
         ref.delete()
-    except NotFoundError:
+    except (NotFoundError, ValidationError):
         raise
     except Exception as err:
         logger.error("계정 삭제 실패(uid=%s): %s", uid, type(err).__name__)
         raise StorageError("계정을 지우지 못했습니다. 잠시 후 다시 시도해 주세요.") from None
+
+
+def reset_password(uid: str, temp_password: str, *, actor_uid: str) -> None:
+    """admin만. 비밀번호를 잊은 직원에게 같은 UID 그대로 임시 비밀번호를 주고 must_change_password=True (§4 v2.8).
+
+    UID가 유지되므로 등록·배정 케이스와 이력 연결이 그대로다 (지우고 다시 만들면 UID가 바뀌어 끊긴다).
+    임시 비밀번호 8자 미만 → ValidationError, 없는 uid → NotFoundError. 비밀번호는 저장·로그하지 않는다.
+    """
+    _require_admin(actor_uid)
+    _check_new_password(temp_password)
+    if not isinstance(uid, str) or not uid.strip():
+        raise NotFoundError("사용자를 찾을 수 없습니다.")
+
+    from google.cloud.firestore import SERVER_TIMESTAMP
+
+    try:
+        ref = firebase_client.get_db().collection("users").document(uid)
+        if not ref.get().exists:
+            raise NotFoundError("사용자를 찾을 수 없습니다.")
+        _update_auth_password(uid, temp_password)
+        ref.update({"must_change_password": True, "updated_at": SERVER_TIMESTAMP})
+    except NotFoundError:
+        raise
+    except Exception as err:
+        logger.error("비밀번호 초기화 실패(uid=%s): %s", uid, type(err).__name__)
+        raise StorageError("비밀번호를 초기화하지 못했습니다. 잠시 후 다시 시도해 주세요.") from None
 
 
 def change_password(uid: str, current_password: str, new_password: str) -> None:

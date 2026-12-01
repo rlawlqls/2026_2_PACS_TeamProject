@@ -59,12 +59,23 @@ def users(monkeypatch):
 
     def fake_delete(uid, *, actor_uid):
         calls.append(("delete", uid))
+        if table[uid].get("has_records"):
+            raise ValidationError("업무 기록(케이스 등록·배정, 이력, 메모·리포트, 처리·점검)이 있는 계정은 삭제할 수 없습니다. "
+                                  "퇴사자는 [비활성화]를 쓰세요.")
         table.pop(uid)
+
+    def fake_reset(uid, temp_password, *, actor_uid):
+        is_admin(actor_uid)
+        if len(temp_password) < 8:
+            raise ValidationError("비밀번호는 8자 이상이어야 합니다.")
+        calls.append(("reset", uid))
+        table[uid]["must_change_password"] = True
 
     monkeypatch.setattr(auth, "list_users", fake_list)
     monkeypatch.setattr(auth, "create_user", fake_create)
     monkeypatch.setattr(auth, "set_user_access", fake_set)
     monkeypatch.setattr(auth, "delete_user", fake_delete)
+    monkeypatch.setattr(auth, "reset_password", fake_reset)
     monkeypatch.setattr(case_list, "search_cases", lambda **kwargs: [])
     return table, calls
 
@@ -77,7 +88,7 @@ def _app(user, screen="users"):
 
 
 def _texts(at):
-    return " ".join(e.value for kind in (at.markdown, at.success, at.error, at.warning) for e in kind)
+    return " ".join(e.value for kind in (at.markdown, at.success, at.error, at.warning, at.info) for e in kind)
 
 
 def _create(at, email, name, role, password):
@@ -172,3 +183,36 @@ def test_list_users_error_is_shown_without_crash(users, monkeypatch):
     at = _app(ADMIN)
     assert not at.exception
     assert at.error and all("secret-detail" not in e.value for e in at.error)
+
+
+def test_reset_password_keeps_account_and_marks_temp(users):
+    table, calls = users
+    at = _app(ADMIN)
+    assert not any(b.key == "admin_users_reset_uid_admin" for b in at.button)  # 내 비밀번호는 헤더에서 바꾼다
+    at.button(key="admin_users_reset_uid_rev").click().run()
+    assert "임시 비밀번호를 입력하세요" in _texts(at)
+
+    field = [t for t in at.text_input if t.label == "임시 비밀번호 (8자 이상)"][-1]  # 앞은 계정 만들기 폼
+    field.input("short")
+    next(b for b in at.button if b.label == "비밀번호 초기화" and b.key != "admin_users_reset_uid_rev").click()
+    at.run()
+    assert "8자 이상" in _texts(at) and calls == []
+
+    field = [t for t in at.text_input if t.label == "임시 비밀번호 (8자 이상)"][-1]  # 앞은 계정 만들기 폼
+    field.input("reset-pw-123")
+    next(b for b in at.button if b.label == "비밀번호 초기화" and b.key != "admin_users_reset_uid_rev").click()
+    at.run()
+    assert not at.exception
+    assert calls == [("reset", "uid_rev")] and "uid_rev" in table  # 계정을 지우지 않는다 (UID 그대로)
+    assert "비밀번호를 초기화했어요" in _texts(at) and "임시 비밀번호 (첫 로그인 전)" in _texts(at)
+    assert all("reset-pw-123" not in str(v) for v in at.session_state.filtered_state.values())
+
+
+def test_delete_account_with_records_is_refused(users):
+    table, calls = users
+    table["uid_rev"]["has_records"] = True
+    at = _app(ADMIN)
+    at.button(key="admin_users_delete_uid_rev").click().run()
+    at.button(key="admin_users_delete_yes_uid_rev").click().run()
+    assert not at.exception
+    assert "uid_rev" in table and "삭제할 수 없습니다" in _texts(at)

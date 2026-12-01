@@ -2,7 +2,8 @@
 
 관리자만 케이스 목록의 [사용자 관리] 버튼으로 들어온다 (nav_screen="users").
   - [계정 만들기]: 이메일·이름·역할·임시 비밀번호 → create_user (직원은 첫 로그인 때 비밀번호를 바꾼다)
-  - 사용자: 역할 바꾸기 [역할 저장] · [비활성화]/[다시 사용] · [삭제](한 번 더 확인)
+  - 사용자: 역할 바꾸기 [역할 저장] · [비활성화]/[다시 사용] · [비밀번호 초기화](같은 UID, 임시 비밀번호)
+    · [삭제](업무 기록이 없는 계정만, 한 번 더 확인)
 권한은 auth의 함수들이 서버에서 다시 검사한다 (버튼 숨김만 믿지 않음, §6.1).
 이 화면 전용 session_state 키는 admin_users_ 접두사를 쓴다.
 """
@@ -18,7 +19,7 @@ from src.ui import style
 PICK = "역할 선택"
 ROLE_OPTIONS = {"접수 담당": "registrar", "검토 담당": "reviewer", "관리자": "admin"}  # 화면 문구 → 저장값
 ROLE_LABELS = {role: label for label, role in ROLE_OPTIONS.items()}
-ROW_WIDTHS = [2.4, 1.3, 1, 1, 0.8]
+ROW_WIDTHS = [2.3, 1.2, 0.9, 0.9, 1.2, 0.7]
 
 
 def _back() -> None:
@@ -44,7 +45,37 @@ def _set_access(uid: str, role_key: str, active: bool, actor_uid: str, done: str
 
 
 def _ask_delete(uid: str) -> None:
+    st.session_state.pop("admin_users_reset", None)
     st.session_state["admin_users_confirm_delete"] = uid
+
+
+def _ask_reset(uid: str) -> None:
+    st.session_state.pop("admin_users_confirm_delete", None)
+    st.session_state["admin_users_reset"] = uid
+
+
+def _cancel_reset() -> None:
+    st.session_state.pop("admin_users_reset", None)
+
+
+def _reset_form(uid: str, name: str, actor_uid: str) -> None:
+    """[비밀번호 초기화] 폼: 같은 UID 그대로 임시 비밀번호를 준다 (계정을 지우고 다시 만들지 않는다)."""
+    st.info(f"{name} 님에게 줄 임시 비밀번호를 입력하세요. 계정(UID)은 그대로라 등록·배정 케이스와 이력이 유지되고, "
+            "다음 로그인 때 본인이 새 비밀번호로 바꿉니다.")
+    with st.form(f"admin_users_reset_form_{uid}", clear_on_submit=True):
+        temp = st.text_input(f"임시 비밀번호 ({auth.MIN_PASSWORD_LENGTH}자 이상)", type="password")
+        submitted = st.form_submit_button("비밀번호 초기화", type="primary")
+    st.button("취소", key="admin_users_reset_no", on_click=_cancel_reset)
+    if submitted:
+        try:
+            auth.reset_password(uid, temp, actor_uid=actor_uid)
+        except Exception as err:
+            style.show_app_error(err)
+            return
+        st.session_state.pop("admin_users_reset", None)
+        st.session_state["admin_users_flash"] = ("success", f"{name} 님의 비밀번호를 초기화했어요. "
+                                                            "임시 비밀번호를 직접 알려 주세요.")
+        st.rerun()
 
 
 def _cancel_delete() -> None:
@@ -92,9 +123,10 @@ def _who(user: dict, actor_uid: str) -> str:
 def _user_rows(users: list[dict], actor_uid: str) -> None:
     st.markdown(f"**사용자 {len(users)}명**")
     confirm_uid = st.session_state.get("admin_users_confirm_delete")
+    reset_uid = st.session_state.get("admin_users_reset")
     for user in users:
         uid, name = user["uid"], user["display_name"]
-        who, pick, save, toggle, delete = st.columns(ROW_WIDTHS)
+        who, pick, save, toggle, reset, delete = st.columns(ROW_WIDTHS)
         who.markdown(_who(user, actor_uid), unsafe_allow_html=True)
         role_key = f"admin_users_role_{uid}"
         labels = list(ROLE_OPTIONS) if user["role"] else [PICK, *ROLE_OPTIONS]
@@ -112,11 +144,15 @@ def _user_rows(users: list[dict], actor_uid: str) -> None:
             toggle.button("다시 사용", key=f"admin_users_on_{uid}", use_container_width=True,
                           on_click=_set_access, args=(uid, role_key, True, actor_uid,
                                                       f"{name} 님이 다시 로그인할 수 있어요."))
+        reset.button("비밀번호 초기화", key=f"admin_users_reset_{uid}", use_container_width=True,
+                     on_click=_ask_reset, args=(uid,))
         delete.button("삭제", key=f"admin_users_delete_{uid}", use_container_width=True,
                       on_click=_ask_delete, args=(uid,))
+        if reset_uid == uid:
+            _reset_form(uid, name, actor_uid)
         if confirm_uid == uid:
-            st.warning(f"{name} 님의 계정을 삭제할까요? 되돌릴 수 없어요. 이 사람이 남긴 케이스·이력은 그대로 남고 "
-                       "'(삭제된 사용자)'로 보여요. 퇴사자처럼 기록을 남겨야 하면 [비활성화]를 쓰세요.")
+            st.warning(f"{name} 님의 계정을 삭제할까요? 되돌릴 수 없어요. 잘못 만든 계정처럼 업무 기록이 없는 계정만 "
+                       "지울 수 있어요. 퇴사자는 [비활성화], 비밀번호를 잊었으면 [비밀번호 초기화]를 쓰세요.")
             yes, no, _ = st.columns([1, 1, 3])
             yes.button("정말 삭제", type="primary", key=f"admin_users_delete_yes_{uid}", use_container_width=True,
                        on_click=_delete, args=(uid, name, actor_uid))
@@ -143,4 +179,5 @@ def render() -> None:
 
     with style.card():
         _user_rows(users, actor_uid)
-    st.caption("비활성화한 계정은 로그인할 수 없고 검토자 배정 목록에서도 빠집니다. 자기 자신은 비활성화·삭제할 수 없어요.")
+    st.caption("비활성화한 계정은 로그인할 수 없고 검토자 배정 목록에서도 빠집니다. 자기 자신은 비활성화·삭제할 수 없어요. "
+               "내 비밀번호는 헤더의 [비밀번호 변경]으로 바꿔요.")

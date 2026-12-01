@@ -136,9 +136,9 @@ def test_password_and_token_never_logged(firebase, caplog):
 
 # --- display_names (케이스 목록 담당자 칸) ---------------------------------------
 
-def test_display_names_reads_users_and_marks_deleted(firebase):
+def test_display_names_reads_users_and_fills_unknown(firebase):
     names = auth.display_names(["uid_rev", "uid_missing", None, ""])
-    assert names == {"uid_rev": "김검토", "uid_missing": "(삭제된 사용자)"}  # 문서가 없으면 지운 계정
+    assert names == {"uid_rev": "김검토", "uid_missing": "(알 수 없음)"}
 
 
 def test_display_names_never_raises_when_firestore_fails(firebase, monkeypatch):
@@ -257,13 +257,24 @@ def test_create_user_removes_auth_account_when_saving_fails(accounts, monkeypatc
     assert log["deleted"] == [log["created"][0][0]]  # 반쪽 계정이 남지 않게 정리
 
 
-def test_delete_user_removes_auth_account_and_document(accounts):
+def test_delete_user_removes_account_without_records(accounts):
     db, log = accounts
-    auth.delete_user("uid_rev", actor_uid="uid_admin")
-    assert log["deleted"] == ["uid_rev"] and "uid_rev" not in db.data["users"]
-    assert auth.display_names(["uid_rev"]) == {"uid_rev": "(삭제된 사용자)"}  # 남은 기록에서는 이렇게 보인다
+    uid = auth.create_user("wrong@pacs.test", "잘못 만든 계정", "reviewer", PASSWORD, actor_uid="uid_admin")
+    auth.delete_user(uid, actor_uid="uid_admin")
+    assert log["deleted"] == [uid] and uid not in db.data["users"]
     with pytest.raises(PermissionDeniedError):
-        auth.get_user_role("uid_rev")
+        auth.get_user_role(uid)
+
+
+@pytest.mark.parametrize("collection, field", auth.RECORD_FIELDS)
+def test_delete_user_refuses_account_with_records(accounts, collection, field):
+    from src.errors import ValidationError
+
+    db, log = accounts
+    db.data.setdefault(collection, {})["doc_1"] = {field: "uid_rev"}
+    with pytest.raises(ValidationError, match="비활성화"):
+        auth.delete_user("uid_rev", actor_uid="uid_admin")
+    assert log["deleted"] == [] and "uid_rev" in db.data["users"]  # 기록과 연결이 끊기지 않는다
 
 
 def test_delete_user_rejects_self_and_unknown(accounts):
@@ -275,6 +286,38 @@ def test_delete_user_rejects_self_and_unknown(accounts):
     with pytest.raises(NotFoundError):
         auth.delete_user("uid_nobody", actor_uid="uid_admin")
     assert log["deleted"] == [] and "uid_admin" in db.data["users"]
+
+
+def test_reset_password_keeps_uid_and_case_links(accounts):
+    """PR #79 리뷰: 비밀번호를 잊어도 같은 UID로 초기화해 등록·배정 케이스를 계속 조회한다."""
+    from src.services import cases
+
+    db, log = accounts
+    db.data["cases"] = {
+        "case_reg": {"registered_by": "uid_reg", "assigned_reviewer_uid": "uid_rev", "status": "assigned",
+                     "case_label": "C-1", "image_id": "img_1"},
+    }
+    before_uids = set(db.data["users"])
+    auth.reset_password("uid_rev", "temp-reset-pw", actor_uid="uid_admin")
+    auth.reset_password("uid_reg", "temp-reset-pw", actor_uid="uid_admin")
+    assert set(db.data["users"]) == before_uids  # 계정을 새로 만들지 않는다 (UID 그대로)
+    assert log["passwords"] == {"uid_rev": "temp-reset-pw", "uid_reg": "temp-reset-pw"} and log["created"] == []
+    assert db.data["users"]["uid_rev"]["must_change_password"] is True  # 다음 로그인 때 본인이 바꾼다
+    assert [c["case_id"] for c in cases.search_cases(actor_uid="uid_rev")] == ["case_reg"]  # 배정 케이스 그대로
+    assert [c["case_id"] for c in cases.search_cases(actor_uid="uid_reg")] == ["case_reg"]  # 등록 케이스 그대로
+
+
+def test_reset_password_rejects_bad_input(accounts):
+    from src.errors import NotFoundError, ValidationError
+
+    db, log = accounts
+    with pytest.raises(ValidationError):
+        auth.reset_password("uid_rev", "short", actor_uid="uid_admin")
+    with pytest.raises(NotFoundError):
+        auth.reset_password("uid_nobody", "temp-reset-pw", actor_uid="uid_admin")
+    with pytest.raises(PermissionDeniedError):
+        auth.reset_password("uid_admin", "temp-reset-pw", actor_uid="uid_reg")  # 관리자 비밀번호 탈취 시도
+    assert log["passwords"] == {}
 
 
 def test_change_password_checks_current_and_clears_flag(accounts):
@@ -363,6 +406,7 @@ def test_account_management_not_available_in_dev_mode(accounts, monkeypatch):
     for call in (lambda: auth.list_users(actor_uid="dev-admin"),
                  lambda: auth.create_user("x@pacs.test", "이름", "reviewer", PASSWORD, actor_uid="dev-admin"),
                  lambda: auth.delete_user("uid_rev", actor_uid="dev-admin"),
+                 lambda: auth.reset_password("uid_rev", NEW_PW, actor_uid="dev-admin"),
                  lambda: auth.change_password("dev-admin", PASSWORD, NEW_PW)):
         with pytest.raises(ValidationError, match="개발 모드"):
             call()
@@ -372,9 +416,11 @@ def test_account_passwords_never_logged(accounts, caplog):
     caplog.set_level(logging.DEBUG)
     auth.create_user("x@pacs.test", "이름", "reviewer", PASSWORD, actor_uid="uid_admin")
     auth.change_password("uid_rev", PASSWORD, NEW_PW)
+    auth.reset_password("uid_reg", "temp-reset-pw", actor_uid="uid_admin")
     with pytest.raises(PermissionDeniedError):
         auth.change_password("uid_rev", "wrong-current", NEW_PW)
     assert PASSWORD not in caplog.text and NEW_PW not in caplog.text and "wrong-current" not in caplog.text
+    assert "temp-reset-pw" not in caplog.text
 
 
 # --- 로그인 거절 원인 기록 (운영자 진단용) -------------------------------------------
