@@ -2,10 +2,13 @@
 
 - 합성 샘플(`make_samples`)과 변형 함수 (#20), 샘플별 check_quality 사유
 - 자동 점검 결과 탭(`src/ui/quality_panel.py`)의 화면 문구 함수와 개발 모드 화면 (#45)
+- 기준값 근거·오탐·미탐 재현 스크립트(`docs/experiments/quality_thresholds_experiment.py`) (#63)
 
 check_quality 자체의 계산·검증 테스트는 tests/test_checker.py에 있다.
 """
 
+import importlib.util
+import json
 from pathlib import Path
 
 import cv2
@@ -251,13 +254,25 @@ def dev_app(monkeypatch):
 
 
 def choose_case(at: AppTest, sample: str) -> None:
-    """케이스 목록 탭의 선택 상자에서 샘플 케이스를 고른다 (화면에는 '라벨 · 설명'으로 보인다).
+    """샘플 케이스를 고르고 자동 점검 탭이 보이게 한다.
 
-    AppTest(1.32)는 format_func가 있는 선택 상자의 값을 다음 실행에 그대로 넘기지 못하므로,
-    실행할 때마다 다시 고른다.
+    - 새 화면 흐름(#68): 목록 [열기] → 케이스 화면 [작업 화면 열기]. 이미 작업 화면이면 그대로 둔다
+      (선택은 세션에 유지된다).
+    - 예전 흐름: 케이스 목록 탭의 '케이스 선택' 상자. AppTest(1.32)는 format_func가 있는 선택 상자의
+      값을 다음 실행에 넘기지 못하므로 실행할 때마다 다시 고른다.
     """
-    box = next(s for s in at.selectbox if s.label == "케이스 선택")
-    box.select_index(next(i for i, option in enumerate(box.options) if option.endswith(f"({sample})")))
+    keys = {b.key for b in at.button if b.key}
+    open_key = f"case_list_open_case_dev_{sample}"
+    if open_key in keys:
+        at.button(key=open_key).click().run()
+        keys = {b.key for b in at.button if b.key}
+    if "case_view_work" in keys:
+        at.button(key="case_view_work").click()
+        return
+    boxes = [s for s in at.selectbox if s.label == "케이스 선택"]
+    if boxes:
+        box = boxes[0]
+        box.select_index(next(i for i, option in enumerate(box.options) if option.endswith(f"({sample})")))
 
 
 def select_case(at: AppTest, sample: str) -> AppTest:
@@ -399,3 +414,103 @@ def test_panel_with_large_lidc_image_has_no_small_image_note(monkeypatch):
     assert "팀 기준상 경고 없음 (의학적 판정 아님)" in texts(at.success)
     assert any(f"{gray.shape[1]}×{gray.shape[0]}px" in c for c in texts(at.caption))
     assert max(at.session_state["quality_cache"]["thumbnail"].shape) == 320
+
+
+# --- 기준값 근거·오탐·미탐 재현 스크립트 (#63) -----------------------------------
+
+def _load_threshold_experiment():
+    """docs/experiments/는 패키지가 아니라서 파일 경로로 불러온다."""
+    path = Path(__file__).resolve().parents[1] / "docs" / "experiments" / "quality_thresholds_experiment.py"
+    spec = importlib.util.spec_from_file_location("quality_thresholds_experiment", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def qexp():
+    return _load_threshold_experiment()
+
+
+def test_threshold_experiment_synthetic_table_matches_intended_reasons(qexp):
+    # 합성 샘플은 모두 의도한 사유만 받는다: 정상은 오탐 0, 문제 샘플은 미탐 0
+    table = qexp.run(None, [0, 1])["synthetic"]["table"]
+    assert table["normal"]["false_positive"] == 0
+    for name in ("dark", "bright", "low_contrast", "blur"):
+        assert table[name]["detected"] == table[name]["n"] == 2
+        assert table[name]["false_negative"] == 0
+        assert table[name]["extra_reasons"] == {}
+    # 잡음 샘플은 점검 대상 밖이라 오탐·미탐을 세지 않고 경고 수만 기록한다
+    assert table["gaussian_noise"]["expected"] is None
+    assert "false_positive" not in table["gaussian_noise"]
+
+
+def test_threshold_experiment_main_writes_json_without_lidc(qexp, tmp_path, capsys):
+    path = qexp.main(["--skip-lidc", "--seeds", "1", "--out", str(tmp_path)])
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert path == tmp_path / "result.json"
+    assert "lidc" not in result
+    assert result["thresholds"]["version"] == DEFAULT_THRESHOLDS["version"]
+    assert result["synthetic"]["seeds"] == [0, 0, 1]
+    assert "저장:" in capsys.readouterr().out
+
+
+def test_threshold_experiment_tally_counts_false_positive_and_negative(qexp):
+    clean = qexp._tally([], [[], ["too_dark"], []])
+    assert clean["false_positive"] == 1
+    blurred = qexp._tally(["possibly_blurry"], [["low_contrast", "possibly_blurry"], []])
+    assert (blurred["detected"], blurred["false_negative"]) == (1, 1)
+    assert blurred["extra_reasons"] == {"low_contrast": 1}
+    assert (clean["flagged"], blurred["flagged"]) == (1, 1)  # 사유와 상관없이 경고가 나온 수
+
+
+def test_threshold_experiment_degrade_display_changes_metrics(qexp):
+    normal = make_samples(0)["normal"]
+    before = normal.copy()
+    dark = qexp.degrade_display(normal, "dark", 0.5)
+    low = qexp.degrade_display(normal, "low_contrast", 0.5)
+    assert dark.dtype == np.uint8 and dark.shape == normal.shape
+    assert dark.mean() < normal.mean() * 0.6
+    assert abs(low.mean() - normal.mean()) < 1 and low.std() < normal.std() * 0.6
+    np.testing.assert_array_equal(normal, before)  # 입력 영상은 바뀌지 않는다
+
+
+def test_threshold_experiment_blur_screen_scales_with_resolution(qexp):
+    # 같은 화면 기준 흐림이면 크기가 2배인 영상에 σ도 2배가 적용되어, 512px로 줄인 뒤의 선명도가 비슷하다
+    normal = make_samples(0)["normal"]                       # 256px
+    large = cv2.resize(normal, (1024, 1024), interpolation=cv2.INTER_LINEAR)
+    small_val = qexp.measure_metrics(qexp.blur_screen(qexp.resize_long(normal, 512), 1.0))["laplacian_variance"]
+    large_val = qexp.measure_metrics(qexp.blur_screen(large, 1.0))["laplacian_variance"]
+    assert large_val == pytest.approx(small_val, rel=0.25)
+
+
+def test_threshold_experiment_rejects_unknown_degradation(qexp):
+    with pytest.raises(ValueError):
+        qexp.degrade_display(make_samples(0)["normal"], "noise", 0.5)
+
+
+def test_threshold_experiment_requires_dicom_files(qexp, tmp_path):
+    with pytest.raises(SystemExit):
+        qexp.run(tmp_path, [0])
+
+
+@pytest.mark.skipif(not LIDC_DCM, reason="dicom_data/에 LIDC-IDRI가 없음 (download_lidc.py로 받기)")
+def test_threshold_experiment_dicom_darkening_is_undone_by_to_gray(qexp):
+    # 문서의 DICOM 한계 근거: 원본 값을 어둡게 해도 to_gray의 백분위 펼치기가 되돌려 밝기가 거의 같다
+    from src.dicom_io import to_gray
+
+    data = LIDC_DCM[0].read_bytes()
+    original = to_gray(data)
+    darkened = to_gray(qexp.degrade_dicom(data, "dark", 0.35))
+    assert darkened.shape == original.shape
+    assert abs(float(darkened.mean()) - float(original.mean())) < 2.0
+
+
+def test_threshold_experiment_small_images_reports_both_orders(qexp):
+    # #29 답변은 '축소 → 흐림' 순서로 잰 값이라, 두 순서를 모두 기록해야 문서와 답변 수치가 맞는다
+    large = cv2.resize(make_samples(0)["normal"], (1024, 1024), interpolation=cv2.INTER_LINEAR)
+    row = qexp.e3_small_images([{"gray": large}], [256], [2.0], DEFAULT_THRESHOLDS)["256"]
+    assert row["n"] == 1 and row["original_flagged"] == 0
+    for order in ("shrink_then_blur", "blur_then_shrink"):
+        assert f"{order}_2.0_detected" in row
+        assert f"{order}_2.0_max" in row

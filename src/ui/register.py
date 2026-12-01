@@ -76,7 +76,16 @@ def _show_quality(outcome: dict) -> None:
     c3.metric("선명도 (라플라시안 분산)", f'{metrics["laplacian_variance"]:.1f}')
 
 
+def _to_list() -> None:
+    st.session_state["nav_screen"] = "list"
+
+
+def _to_case() -> None:
+    st.session_state["nav_screen"] = "case"  # 방금 등록한 케이스 (selected_case_id는 등록할 때 정해 둠)
+
+
 def render() -> None:
+    st.button("← 목록", key="register_back", on_click=_to_list)
     style.page_header(
         "영상 등록",
         "DICOM(.dcm)·PNG·JPEG, 25MB 이하. 등록하면 원본을 보관하고 자동 화질 점검을 실행합니다.",
@@ -136,10 +145,11 @@ def render() -> None:
         # 방금 등록한 케이스를 다른 탭(뷰어·자동 점검·검토)에서 바로 열 수 있게 선택해 둔다 (§7 공유 키).
         st.session_state["selected_case_id"] = outcome["case_id"]
         st.session_state["selected_image_id"] = outcome["image_id"]
-        st.rerun()  # 케이스 목록 탭(먼저 그려짐)에도 새 케이스가 바로 보이도록 다시 그린다
+        st.rerun()  # 등록 결과를 새 화면 상태로 다시 그린다
 
     outcome = st.session_state.get("register_outcome")
     if outcome:
-        st.success(f'"{outcome["case_label"]}" 검사를 등록했습니다. 케이스 목록·뷰어 탭에서 바로 열 수 있습니다.')
+        st.success(f'"{outcome["case_label"]}" 검사를 등록했습니다 (상태: 접수).')
         _show_quality(outcome)
         st.image(load_image(outcome["image_id"]), caption="표시용 영상", width=360)
+        st.button("이 케이스 열기", type="primary", key="register_open", on_click=_to_case)

@@ -69,6 +69,22 @@ ROI_COLOR = (255, 176, 32)  # 영상 위 ROI 사각형 색 (RGB, 주황)
 _GAUSSIAN_KERNELS = [3, 5, 7, 9, 11, 13, 15]
 _MEDIAN_KERNELS = [3, 5, 7, 9, 11]
 
+#: 이 값 이상의 Gaussian kernel_size에는 안내를 붙인다. 권장 범위는 3–9, 기본값 5이고
+#: (docs/experiments/gaussian.md), 그보다 큰 값은 부작용을 화면에서 확인할 수 있게 열어 둔다.
+GAUSSIAN_STRONG_KERNEL = 9
+
+GAUSSIAN_SIGMA_HELP = (
+    "클수록 더 흐려집니다. 0이면 kernel_size에 맞춰 자동으로 정합니다. "
+    "kernel이 커도 sigma가 작으면 거의 흐려지지 않습니다."
+)
+
+#: 영상 오른쪽 위 전체화면(⛶) 버튼은 화면용 영상을 원래 크기(긴 변 DISPLAY_SIDE)로만 보여 준다.
+#: 해상도를 올리면 설정을 바꿀 때마다 영상 두 장을 다시 만드는 시간이 늘어나므로, 크게 보는 방법을 안내한다.
+FULLSCREEN_NOTE = (
+    f"영상 오른쪽 위 전체화면(⛶)에서는 긴 변 {DISPLAY_SIDE}px까지만 커집니다. "
+    "더 크게, 실제 픽셀까지 보려면 왼쪽 '확대 배율'과 이동 슬라이더를 사용하세요."
+)
+
 EDUCATION_NOTE = (
     "교육용 시연 기능입니다. 처리 결과는 보기 편하게 바꾼 영상일 뿐 원본을 대체하지 않으며, "
     "원본 파일은 덮어쓰지 않습니다. 화면에서 좋아 보인다고 진단 성능이 좋아졌다는 뜻은 아닙니다."
@@ -96,6 +112,14 @@ def run_algorithm(gray: np.ndarray, algorithm: str, params: dict) -> np.ndarray:
     except KeyError as err:
         raise ValidationError(f"처리 설정에 {err.args[0]} 값이 없습니다.") from err
     raise ValidationError(f"알 수 없는 알고리즘입니다: {algorithm}")
+
+
+def gaussian_notice(kernel_size: int) -> str | None:
+    """Gaussian kernel_size가 클 때 보여 줄 안내. 권장 범위 안이면 None."""
+    if kernel_size >= GAUSSIAN_STRONG_KERNEL:
+        return (f"⚠️ kernel_size {GAUSSIAN_STRONG_KERNEL} 이상에서는 경계와 세부가 많이 흐려질 수 있습니다. "
+                "원본과 나란히 놓고 확인해 주세요.")
+    return None
 
 
 def params_summary(algorithm: str, params: dict) -> str:
@@ -273,7 +297,10 @@ def _algorithm_controls() -> tuple[str, dict]:
         _restore("viewer_gaussian_sigma", defaults["sigma"])
         kernel = st.select_slider("kernel_size (홀수)", options=_GAUSSIAN_KERNELS, key="viewer_gaussian_kernel")
         sigma = st.slider("sigma (0 = 자동)", 0.0, 5.0, step=0.1, key="viewer_gaussian_sigma",
-                          help="클수록 더 흐려집니다. 0이면 kernel_size에 맞춰 자동으로 정합니다.")
+                          help=GAUSSIAN_SIGMA_HELP)
+        notice = gaussian_notice(int(kernel))
+        if notice:
+            st.caption(notice)
         return algorithm, {"kernel_size": int(kernel), "sigma": float(sigma)}
 
     _restore("viewer_median_kernel", defaults["kernel_size"])
@@ -430,6 +457,7 @@ def render() -> None:
             f"(배율 {st.session_state['viewer_zoom']:.1f}×) · 주황 사각형 = ROI · "
             "원본과 결과에 같은 범위가 적용됩니다."
         )
+        st.caption(FULLSCREEN_NOTE)
 
         if result:
             if (result["algorithm"], result["params"]) != (algorithm, params):
