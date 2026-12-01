@@ -59,6 +59,9 @@ class FakeDocument:
             raise KeyError(f"{self._collection}/{self.id} 문서가 없습니다")
         self._docs()[self.id].update(copy.deepcopy(dict(data)))
 
+    def delete(self):
+        self._docs().pop(self.id, None)
+
 
 class FakeQuery:
     def __init__(self, db, collection, filters=()):
@@ -70,6 +73,9 @@ class FakeQuery:
         if op_string != "==":
             raise NotImplementedError("가짜 Firestore는 '==' 조건만 지원합니다")
         return FakeQuery(self._db, self._collection, [*self._filters, (field_path, value)])
+
+    def limit(self, count):
+        return self  # 가짜에서는 개수 제한 없이 전부 돌려준다 (결과 판단에는 영향 없음)
 
     def stream(self):
         for doc_id, data in list(self._db.data.get(self._collection, {}).items()):
