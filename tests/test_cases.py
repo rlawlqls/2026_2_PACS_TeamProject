@@ -687,3 +687,100 @@ def test_get_processing_runs_firestore_failure_raises_storage_error(env, monkeyp
     monkeypatch.setattr(firebase_client, "get_db", broken)
     with pytest.raises(StorageError):
         cases.get_processing_runs("img_any")
+
+
+# --- 케이스 삭제 (계약 v2.7 §4·§5·§6.1, #83) --------------------------------------
+
+from src.errors import StateConflictError  # noqa: E402
+
+
+def _registered_case_with_records(samples):
+    """접수 상태 케이스 + 자동 점검 기록 + 처리 기록(결과 파일)."""
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    cases.save_quality_check(image_id, _qc_result())
+    cases.save_processing_run(image_id, "median", {"kernel_size": 3}, _processed(samples["normal"]), REGISTRAR)
+    return case_id, image_id
+
+
+def _files(root):
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and p.suffix != ".log")
+
+
+@pytest.mark.parametrize("actor", [REGISTRAR, "uid_admin"])
+def test_delete_case_removes_documents_and_files(env, samples, actor):
+    db, root = env
+    case_id, image_id = _registered_case_with_records(samples)
+    other_id, other_image = save_case(_meta(uid="uid_other_registrar"), _png_bytes(samples["dark"]))
+    assert any(case_id in f for f in _files(root))
+
+    cases.delete_case(case_id, actor_uid=actor)
+    assert case_id not in db.data["cases"]
+    for name in ("images", "quality_checks", "processing_runs"):
+        assert not any(d.get("case_id") == case_id for d in db.data.get(name, {}).values())
+    assert not any(case_id in f for f in _files(root))  # 원본·표시용·처리 결과 파일까지
+    assert other_id in db.data["cases"] and any(other_id in f for f in _files(root))  # 다른 케이스는 그대로
+    with pytest.raises(NotFoundError):
+        load_case(case_id, actor_uid="uid_admin")
+
+
+def test_deleted_file_can_be_registered_again(env, samples):
+    data = _png_bytes(samples["normal"])
+    case_id, _ = save_case(_meta(), data)
+    cases.delete_case(case_id, actor_uid=REGISTRAR)
+    save_case(_meta(), data)  # 지운 케이스의 영상은 다시 등록할 수 있다 (중복 방지와 함께, v2.7)
+
+
+@pytest.mark.parametrize("actor", [REVIEWER, "uid_other_registrar", "uid_unknown", ""])
+def test_delete_case_rejects_actor_without_permission(env, samples, actor):
+    db, root = env
+    case_id, _ = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.delete_case(case_id, actor_uid=actor)
+    assert case_id in db.data["cases"] and any(case_id in f for f in _files(root))
+
+
+@pytest.mark.parametrize("status", ["assigned", "reviewing", "needs_review", "completed"])
+def test_delete_case_only_when_registered(env, samples, status):
+    db, root = env
+    case_id, _ = save_case(_meta(), _png_bytes(samples["normal"]))
+    db.data["cases"][case_id]["status"] = status
+    with pytest.raises(StateConflictError):
+        cases.delete_case(case_id, actor_uid="uid_admin")
+    assert case_id in db.data["cases"] and any(case_id in f for f in _files(root))
+
+
+def test_delete_case_unknown_and_storage_error(env, samples, monkeypatch):
+    db, root = env
+    with pytest.raises(NotFoundError):
+        cases.delete_case("case_nope", actor_uid="uid_admin")
+    case_id, _ = save_case(_meta(), _png_bytes(samples["normal"]))
+    db.fail_commit = True
+    with pytest.raises(StorageError):
+        cases.delete_case(case_id, actor_uid="uid_admin")
+    assert case_id in db.data["cases"] and any(case_id in f for f in _files(root))  # 문서가 안 지워지면 파일도 남긴다
+
+
+def test_delete_case_records_orphan_when_file_delete_fails(env, samples, monkeypatch):
+    db, root = env
+    case_id, _ = save_case(_meta(), _png_bytes(samples["normal"]))
+
+    def broken(path):
+        raise StorageError("disk busy")
+
+    monkeypatch.setattr(cases.storage, "delete_image", broken)
+    cases.delete_case(case_id, actor_uid=REGISTRAR)  # 문서는 지워졌으므로 성공으로 본다
+    assert case_id not in db.data["cases"]
+    log = (root / cases.ORPHAN_LOG_NAME).read_text(encoding="utf-8")
+    assert case_id in log  # 지우지 못한 파일 경로가 고아 로그에 남는다
+
+
+def test_dev_mode_delete_registered_case_only(dev_env, samples, monkeypatch):
+    monkeypatch.setattr(cases, "_DEV_REGISTERED_CASES", [])
+    monkeypatch.setattr(cases, "_DEV_REGISTERED_IMAGES", {})
+    case_id, image_id = save_case(_meta(uid=DEV_UID), _png_bytes(samples["normal"]))
+    cases.delete_case(case_id, actor_uid=DEV_UID)
+    assert cases._DEV_REGISTERED_CASES == [] and image_id not in cases._DEV_REGISTERED_IMAGES
+    with pytest.raises(ValidationError, match="샘플"):
+        cases.delete_case("case_dev_normal", actor_uid=DEV_UID)  # 코드로 만든 샘플은 지울 수 없다
+    with pytest.raises(NotFoundError):
+        cases.delete_case("case_nope", actor_uid=DEV_UID)
