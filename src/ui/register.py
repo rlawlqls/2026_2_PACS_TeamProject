@@ -22,7 +22,8 @@ from src.ui import style
 REGISTER_ROLES = ("registrar", "admin")
 EXAM_TYPES = ["X-ray", "CT", "MRI", "Other"]
 EXAM_LABELS = {"X-ray": "X-ray", "CT": "CT", "MRI": "MRI", "Other": "기타"}
-RECHECK_HINT = "자동 점검 탭에서 다시 점검하고 저장할 수 있습니다."
+# 등록 담당자는 자동 점검 탭을 열 수 없으므로(계약 v2.7 §6.1) 다시 점검할 사람을 알려 준다 (PR #81 리뷰)
+RECHECK_HINT = "관리자나 검토자가 작업 화면의 자동 점검 탭에서 다시 점검하고 저장할 수 있습니다."
 
 
 def _read_dicom_tags(data: bytes) -> tuple[dict, str | None]:

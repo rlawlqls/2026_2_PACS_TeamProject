@@ -349,13 +349,14 @@ def _case_set(db, samples):
 
     base = datetime(2026, 11, 28, tzinfo=timezone.utc)
     ids = {}
-    for name, (uid, label, desc, minutes) in {
+    for n, (name, (uid, label, desc, minutes)) in enumerate({
         "mine_old": (REGISTRAR, "LIDC-0001", "CHEST", 0),
         "mine_new": (REGISTRAR, "LIDC-0002", "흉부 측면", 10),
         "other": ("uid_other_registrar", "DEMO-9", "HAND", 5),
-    }.items():
-        case_id, image_id = save_case(_meta(uid=uid, case_label=label, description=desc),
-                                      _png_bytes(samples["normal"]))
+    }.items()):
+        gray = samples["normal"].copy()
+        gray[0, 0] = n  # 케이스마다 다른 파일 (같은 파일은 중복 등록으로 막힌다, v2.7)
+        case_id, image_id = save_case(_meta(uid=uid, case_label=label, description=desc), _png_bytes(gray))
         db.data["cases"][case_id]["created_at"] = base + timedelta(minutes=minutes)
         ids[name] = (case_id, image_id)
     db.data["cases"][ids["other"][0]]["assigned_reviewer_uid"] = REVIEWER
@@ -784,3 +785,56 @@ def test_dev_mode_delete_registered_case_only(dev_env, samples, monkeypatch):
         cases.delete_case("case_dev_normal", actor_uid=DEV_UID)  # 코드로 만든 샘플은 지울 수 없다
     with pytest.raises(NotFoundError):
         cases.delete_case("case_nope", actor_uid=DEV_UID)
+
+
+# --- 중복 등록 방지 (계약 v2.7 §4·§5, #82) -------------------------------------------
+
+def test_save_case_records_file_hash(env, samples):
+    import hashlib
+
+    db, _ = env
+    data = _png_bytes(samples["normal"])
+    _, image_id = save_case(_meta(), data)
+    assert db.data["images"][image_id]["file_hash"] == hashlib.sha256(data).hexdigest()
+
+
+def test_same_file_cannot_be_registered_twice_by_anyone(env, samples):
+    db, storage_dir = env
+    data = _png_bytes(samples["normal"])
+    save_case(_meta(), data)
+    files_before = sorted(str(p) for p in storage_dir.rglob("*") if p.is_file())
+    with pytest.raises(ValidationError, match="이미 등록된 영상") as err:
+        save_case(_meta(uid="uid_other_registrar", case_label="SECRET-LABEL"), data)  # 다른 등록자도 막힌다
+    assert "LIDC" not in str(err.value) and "case_" not in str(err.value)  # 다른 케이스 정보는 알려 주지 않는다
+    assert len(db.data["cases"]) == 1
+    assert sorted(str(p) for p in storage_dir.rglob("*") if p.is_file()) == files_before  # 업로드 전에 막는다
+
+
+def test_different_file_and_processed_result_are_not_duplicates(env, samples):
+    import hashlib
+
+    db, _ = env
+    data = _png_bytes(samples["normal"])
+    db.data.setdefault("images", {})["img_processed"] = {"kind": "processed",
+                                                         "file_hash": hashlib.sha256(data).hexdigest()}
+    save_case(_meta(), data)  # 처리 결과와 같은 해시는 중복이 아니다 (원본끼리만 비교)
+    save_case(_meta(), _png_bytes(samples["dark"]))  # 다른 영상은 그대로 등록
+    assert len(db.data["cases"]) == 2
+
+
+def test_duplicate_check_storage_error(env, samples, monkeypatch):
+    from conftest import FakeQuery
+
+    def broken(self):
+        raise RuntimeError("firestore down")
+
+    monkeypatch.setattr(FakeQuery, "stream", broken)
+    with pytest.raises(StorageError):
+        save_case(_meta(), _png_bytes(samples["normal"]))
+
+
+def test_dev_mode_blocks_same_file(dev_env, samples):
+    data = _png_bytes(samples["blur"])
+    save_case(_meta(uid=DEV_USER["uid"]), data)
+    with pytest.raises(ValidationError, match="이미 등록된 영상"):
+        save_case(_meta(uid=DEV_USER["uid"]), data)

@@ -11,6 +11,7 @@ B·C·D는 load_image()가 돌려주는 (H,W) uint8만 쓰므로 원본이 DICOM
 가짜 케이스·샘플 영상을 돌려준다. 탭 코드는 개발/실제 모드 구분 없이 같은 함수를 부르면 된다.
 """
 
+import hashlib
 import io
 import logging
 import math
@@ -49,6 +50,34 @@ _DEV_PREFIX_IMAGE = "img_dev_"
 # Firebase 없이도 등록 → 목록 → 뷰어·자동 점검 흐름을 확인할 수 있게 한다.
 _DEV_REGISTERED_CASES: list[dict] = []
 _DEV_REGISTERED_IMAGES: dict[str, np.ndarray] = {}
+
+DUPLICATE_UPLOAD = ("이미 등록된 영상입니다. 같은 파일은 한 번만 등록할 수 있어요. "
+                    "케이스 목록에서 확인하거나, 다른 파일인지 확인해 주세요.")
+
+
+def _file_hash(data: bytes) -> str:
+    """원본 파일의 SHA-256 16진수 (§5 images.file_hash, 중복 등록 확인용). 파일 이름이 달라도 내용이 같으면 같다."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _check_not_duplicate(file_hash: str) -> None:
+    """같은 원본 파일이 이미 등록돼 있으면 ValidationError (§4 v2.7). 누가 올렸든 막되,
+    다른 사람 케이스 정보는 메시지에 넣지 않는다. 지운 케이스의 영상은 문서가 없으므로 다시 등록할 수 있다."""
+    if is_dev_mode():
+        if any(case.get("file_hash") == file_hash for case in _DEV_REGISTERED_CASES):
+            raise ValidationError(DUPLICATE_UPLOAD)
+        return
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    try:
+        # == 조건 하나만 쓰고 kind는 파이썬에서 거른다 (복합 색인 불필요)
+        query = firebase_client.get_db().collection("images").where(filter=FieldFilter("file_hash", "==", file_hash))
+        found = any((snap.to_dict() or {}).get("kind") == "original" for snap in query.stream())
+    except Exception as err:
+        logger.error("중복 등록 확인 실패: %s", type(err).__name__)
+        raise StorageError("등록된 영상을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.") from None
+    if found:
+        raise ValidationError(DUPLICATE_UPLOAD)
 
 
 def _dev_samples() -> dict[str, np.ndarray]:
@@ -267,6 +296,7 @@ def save_case(metadata: dict, image_bytes: bytes) -> tuple[str, str]:
     """원본을 영상 저장소(storage.py)에 보존하고 Firestore 케이스·영상 생성.
     반환: (case_id, image_id); 실패 시 AppError 계열 예외.
     권한: registrar 또는 admin.
+    중복 등록 방지 (v2.7): 같은 파일(SHA-256)이 이미 원본으로 있으면 업로드 전에 ValidationError(DUPLICATE_UPLOAD).
     Storage 업로드 성공 후 Firestore 기록 실패 시:
       - Storage 파일 삭제 시도 후 StorageError 발생
       - 삭제 실패 시 고아 파일 경로를 로그에 기록하고 StorageError 발생
@@ -286,6 +316,9 @@ def save_case(metadata: dict, image_bytes: bytes) -> tuple[str, str]:
     if height < MIN_SIDE or width < MIN_SIDE:
         raise ValidationError(f"영상이 너무 작습니다. 최소 {MIN_SIDE}×{MIN_SIDE} 픽셀이어야 합니다.")
 
+    file_hash = _file_hash(bytes(image_bytes))
+    _check_not_duplicate(file_hash)  # 파일을 올리기 전에 확인한다 (중복이면 저장소에 아무것도 남기지 않음)
+
     ext, mime, source_format = _FORMATS[fmt]
     case_id = _new_id("case_")
     image_id = _new_id("img_")
@@ -304,6 +337,7 @@ def save_case(metadata: dict, image_bytes: bytes) -> tuple[str, str]:
             "latest_check_id": None,
             "latest_quality_status": None,
             "source_format": source_format,
+            "file_hash": file_hash,
         })
         return case_id, image_id
 
@@ -345,6 +379,7 @@ def save_case(metadata: dict, image_bytes: bytes) -> tuple[str, str]:
         "width": int(width),
         "height": int(height),
         "byte_size": len(image_bytes),
+        "file_hash": file_hash,
         "uploaded_by": uid,
         "created_at": now,
     }

@@ -224,3 +224,55 @@ def test_sample_case_has_no_delete_for_reviewer(monkeypatch):
     at.session_state["nav_screen"] = "case"
     at.run()
     assert not any(b.key == "case_view_delete" for b in at.button)
+
+
+# --- 등록 담당자는 영상 뷰어 탭만 (계약 v2.7 §6.1·§7, #80) ---------------------------
+
+REGISTRAR = {"uid": "dev-registrar", "role": "registrar", "display_name": "개발용 접수", "id_token": ""}
+TAB_NAMES = ["영상 뷰어·ROI", "자동 점검", "검토·이력"]
+
+
+@pytest.mark.parametrize("role, expected", [
+    ("registrar", ["영상 뷰어·ROI"]),
+    ("reviewer", TAB_NAMES),
+    ("admin", TAB_NAMES),
+])
+def test_visible_tabs_by_role(role, expected):
+    from src.ui import case_work
+
+    assert case_work.visible_tabs(role, TAB_NAMES) == expected
+
+
+def _work_screen_as(monkeypatch, user):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["auth_user"] = dict(user)
+    at.session_state["selected_case_id"] = "case_dev_normal"
+    at.session_state["selected_image_id"] = "img_dev_normal"
+    at.session_state["nav_screen"] = "work"
+    return at.run()
+
+
+def test_registrar_work_screen_shows_only_viewer_tab(monkeypatch):
+    at = _work_screen_as(monkeypatch, REGISTRAR)
+    assert not at.exception
+    assert [t.label for t in at.tabs] == ["영상 뷰어·ROI"]  # 자동 점검·검토 탭이 없다
+
+
+def test_registrar_case_screen_offers_viewer_only(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["auth_user"] = dict(REGISTRAR)
+    at.session_state["selected_case_id"] = "case_dev_normal"
+    at.session_state["nav_screen"] = "case"
+    at.run()
+    assert not at.exception
+    assert at.button(key="case_view_work").label == "영상 뷰어 열기"
+    assert not any(b.key in ("case_view_assign", "case_view_start") for b in at.button)  # 배정·검토는 못 한다
+
+
+def test_admin_work_screen_keeps_all_tabs(monkeypatch):
+    from src.config import DEV_USER
+
+    at = _work_screen_as(monkeypatch, DEV_USER)
+    assert [t.label for t in at.tabs] == TAB_NAMES
