@@ -161,3 +161,16 @@ def test_reviewer_sees_no_register_form(monkeypatch):
     assert not any(b.key == "case_list_add" for b in at.button)          # 등록 버튼이 없고
     assert not any("실제 환자정보" in w.value for w in at.warning)        # 등록 폼 대신 목록이 보인다
     assert any(e.value == "케이스 목록" for e in at.subheader)
+
+
+# --- 중복 등록 방지 (계약 v2.7, #82) ----------------------------------------------
+
+def test_same_file_twice_is_refused_with_message(dev, samples, monkeypatch):
+    monkeypatch.setattr(register, "check_quality", lambda gray, thresholds: PASS_RESULT)
+    data = _png(samples["normal"])
+    register._register_and_check(_meta(), data)
+    with pytest.raises(ValidationError, match="이미 등록된 영상"):  # 등록 화면은 이 안내를 그대로 보여 준다
+        register._register_and_check(_meta(), data)
+    assert len(cases._DEV_REGISTERED_CASES) == 1  # 두 번째 케이스는 만들어지지 않는다
+    register._register_and_check(_meta(), _png(samples["dark"]))  # 다른 파일은 등록된다
+    assert len(cases._DEV_REGISTERED_CASES) == 2
