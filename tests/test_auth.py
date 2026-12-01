@@ -247,3 +247,92 @@ def test_signup_password_never_logged(signup, caplog):
     caplog.set_level(logging.DEBUG)
     auth.request_signup("x@pacs.test", PASSWORD, "이름")
     assert PASSWORD not in caplog.text
+
+
+# --- 사용자 관리: admin 전용 (v2.6, #38) -------------------------------------------
+
+@pytest.fixture
+def admin_db(firebase, fake_db):
+    """firebase 사용자 + 관리자 1명 + 승인 대기 2명."""
+    fake_db.data["users"].update({
+        "uid_admin": {"display_name": "최관리", "email": "admin@pacs.test", "role": "admin", "active": True},
+        "uid_wait_b": {"display_name": "나대기", "email": "b@pacs.test", "role": None, "active": False},
+        "uid_wait_a": {"display_name": "가대기", "email": "a@pacs.test", "role": None, "active": False},
+    })
+    return fake_db
+
+
+def test_list_users_pending_first_then_by_name(admin_db):
+    users = auth.list_users(actor_uid="uid_admin")
+    assert [u["uid"] for u in users[:2]] == ["uid_wait_a", "uid_wait_b"]  # 승인 대기가 먼저, 이름순
+    names = [u["display_name"] for u in users[2:]]
+    assert names == sorted(names)
+    assert set(users[0]) == {"uid", "email", "display_name", "role", "active", "created_at"}
+    assert users[0]["role"] is None and users[0]["active"] is False
+
+
+@pytest.mark.parametrize("actor", ["uid_reg", "uid_rev", "uid_off", "", "uid_wait_a"])
+def test_list_users_only_admin(admin_db, actor):
+    with pytest.raises(PermissionDeniedError):
+        auth.list_users(actor_uid=actor)
+
+
+def test_set_user_access_approves_pending_user(admin_db):
+    auth.set_user_access("uid_wait_a", "reviewer", True, actor_uid="uid_admin")
+    doc = admin_db.data["users"]["uid_wait_a"]
+    assert doc["role"] == "reviewer" and doc["active"] is True
+    assert auth.get_user_role("uid_wait_a") == "reviewer"  # 이제 로그인할 수 있다
+    assert ("uid_wait_a", "가대기") in auth.list_reviewers()  # 배정 후보에도 나타난다
+
+
+def test_set_user_access_deactivates_user(admin_db):
+    auth.set_user_access("uid_rev", "reviewer", False, actor_uid="uid_admin")
+    with pytest.raises(PermissionDeniedError, match="사용할 수 없는 계정"):
+        auth.get_user_role("uid_rev")
+
+
+@pytest.mark.parametrize("uid, role, active", [
+    ("uid_wait_a", None, True),          # 역할 없이 승인
+    ("uid_wait_a", "doctor", True),      # 모르는 역할
+    ("uid_wait_a", "reviewer", "yes"),   # active가 bool이 아님
+    ("uid_admin", "admin", False),       # 자기 자신 비활성화
+    ("uid_admin", "reviewer", True),     # 자기 자신 admin 빼기
+], ids=["no_role", "unknown_role", "active_not_bool", "self_deactivate", "self_demote"])
+def test_set_user_access_rejects_bad_change(admin_db, uid, role, active):
+    from src.errors import ValidationError
+
+    before = dict(admin_db.data["users"][uid])
+    with pytest.raises(ValidationError):
+        auth.set_user_access(uid, role, active, actor_uid="uid_admin")
+    assert admin_db.data["users"][uid] == before
+
+
+def test_set_user_access_only_admin_and_existing_user(admin_db):
+    from src.errors import NotFoundError
+
+    with pytest.raises(PermissionDeniedError):
+        auth.set_user_access("uid_wait_a", "admin", True, actor_uid="uid_reg")  # 접수 담당이 스스로 관리자 승격 시도
+    assert admin_db.data["users"]["uid_wait_a"]["role"] is None
+    with pytest.raises(NotFoundError):
+        auth.set_user_access("uid_nobody", "reviewer", True, actor_uid="uid_admin")
+
+
+def test_user_management_storage_errors(admin_db, monkeypatch):
+    from conftest import FakeDocument
+
+    def broken_update(self, data):
+        raise RuntimeError("firestore down")
+
+    monkeypatch.setattr(FakeDocument, "update", broken_update)
+    with pytest.raises(StorageError):
+        auth.set_user_access("uid_wait_a", "reviewer", True, actor_uid="uid_admin")
+
+
+def test_user_management_not_available_in_dev_mode(admin_db, monkeypatch):
+    from src.errors import ValidationError
+
+    monkeypatch.setenv("APP_ENV", "development")
+    with pytest.raises(ValidationError, match="개발 모드"):
+        auth.list_users(actor_uid="dev-admin")
+    with pytest.raises(ValidationError, match="개발 모드"):
+        auth.set_user_access("uid_wait_a", "reviewer", True, actor_uid="dev-admin")

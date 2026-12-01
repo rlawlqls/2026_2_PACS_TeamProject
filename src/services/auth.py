@@ -18,7 +18,7 @@ import re
 
 import requests
 
-from src.errors import PermissionDeniedError, StorageError, ValidationError
+from src.errors import NotFoundError, PermissionDeniedError, StorageError, ValidationError
 from src.services import firebase_client
 
 logger = logging.getLogger(__name__)
@@ -238,3 +238,79 @@ def request_signup(email: str, password: str, display_name: str) -> str:
             logger.error("가입 계정 정리 실패(uid=%s): %s", uid, type(cleanup_err).__name__)
         raise StorageError("가입 신청을 저장하지 못했습니다. 다시 시도해 주세요.") from None
     return uid
+
+
+# ---------------------------------------------------------------------------
+# 사용자 관리 — admin 전용 (v2.6, 이슈 #38)
+# ---------------------------------------------------------------------------
+
+DEV_MODE_USERS = "개발 모드에는 실제 사용자 계정이 없어 사용자 관리를 할 수 없습니다. 배포 모드에서 확인해 주세요."
+
+
+def _require_admin(actor_uid: str) -> None:
+    """요청자가 활성 admin인지 Firestore에서 다시 확인한다 (§6.1, 화면의 버튼 숨김만 믿지 않는다)."""
+    from src.config import is_dev_mode
+
+    if is_dev_mode():
+        raise ValidationError(DEV_MODE_USERS)
+    if get_user_role(actor_uid) != "admin":
+        raise PermissionDeniedError("사용자 관리는 관리자만 할 수 있습니다.")
+
+
+def _is_pending(doc: dict) -> bool:
+    return doc.get("role") is None and doc.get("active") is not True
+
+
+def list_users(*, actor_uid: str) -> list[dict]:
+    """admin만. [{'uid','email','display_name','role','active','created_at'}] — 승인 대기가 먼저,
+    그다음 이름순 (§4 v2.6). admin이 아니면 PermissionDeniedError, 읽기 실패 StorageError."""
+    _require_admin(actor_uid)
+    try:
+        snaps = list(firebase_client.get_db().collection("users").stream())
+    except Exception as err:
+        logger.error("사용자 목록 조회 실패: %s", type(err).__name__)
+        raise StorageError("사용자 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.") from None
+    users = []
+    for snap in snaps:
+        doc = snap.to_dict() or {}
+        users.append({
+            "uid": snap.id,
+            "email": str(doc.get("email") or ""),
+            "display_name": str(doc.get("display_name") or ""),
+            "role": doc.get("role") if doc.get("role") in ROLES else None,
+            "active": doc.get("active") is True,
+            "created_at": doc.get("created_at"),
+        })
+    return sorted(users, key=lambda u: (not _is_pending(u), u["display_name"], u["uid"]))
+
+
+def set_user_access(uid: str, role: str | None, active: bool, *, actor_uid: str) -> None:
+    """admin만 역할 지정·승인·비활성화 (§4 v2.6). role은 'registrar'/'reviewer'/'admin' 또는 None.
+
+    active=True인데 role이 None, 모르는 역할, 관리자가 자기 자신을 비활성화하거나 admin 역할을 빼는 것
+    → ValidationError. 없는 uid → NotFoundError. 비활성화된 계정은 로그인할 때 _load_user가 거절한다.
+    """
+    _require_admin(actor_uid)
+    if role is not None and role not in ROLES:
+        raise ValidationError("알 수 없는 역할입니다. 접수 담당·검토 담당·관리자 중에서 골라 주세요.")
+    if not isinstance(active, bool):
+        raise ValidationError("사용 여부 값이 올바르지 않습니다.")
+    if active and role is None:
+        raise ValidationError("승인하려면 역할을 먼저 골라 주세요.")
+    if uid == actor_uid and (not active or role != "admin"):
+        raise ValidationError("자기 자신의 관리자 권한을 빼거나 비활성화할 수 없습니다. 다른 관리자에게 요청하세요.")
+    if not isinstance(uid, str) or not uid.strip():
+        raise NotFoundError("사용자를 찾을 수 없습니다.")
+
+    from google.cloud.firestore import SERVER_TIMESTAMP
+
+    try:
+        ref = firebase_client.get_db().collection("users").document(uid)
+        if not ref.get().exists:
+            raise NotFoundError("사용자를 찾을 수 없습니다.")
+        ref.update({"role": role, "active": active, "updated_at": SERVER_TIMESTAMP})
+    except NotFoundError:
+        raise
+    except Exception as err:
+        logger.error("사용자 권한 변경 실패(uid=%s): %s", uid, type(err).__name__)
+        raise StorageError("사용자 권한을 바꾸지 못했습니다. 잠시 후 다시 시도해 주세요.") from None
