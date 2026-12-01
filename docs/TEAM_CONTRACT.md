@@ -4,7 +4,7 @@
 > **적용 대상:** 초급프로젝트 PBL 교육용 웹 PACS / 팀 4명 / Python + Streamlit + Firebase Authentication + Cloud Firestore + JCloud  
 > **문서 상태:** **v2.8 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
 > **Git 규칙:** 브랜치·커밋·이슈·PR·리뷰 규칙은 [`docs/GIT_RULES.md`](GIT_RULES.md)가 최상위 규칙이다. 이 문서와 다르면 GIT_RULES를 따른다.  
-> **v2.8 변경 요약:** **계정은 관리자가 만든다** (가입 신청 방식 대체, 실제 병원처럼 전산 담당이 계정·권한을 준다). 실제로 써 보니 가입 신청 때 비밀번호를 잘못 넣으면(한글 입력 등) 되돌릴 방법이 없었다. A 함수 `request_signup` 삭제, `create_user`·`delete_user`·`change_password` 추가, `login` 반환에 `must_change_password`, `set_user_access`의 role은 None 불가 (§4). `users`에서 승인 대기 상태를 빼고 `must_change_password` 추가 (§5). 권한표·화면표·계정 생성 방법 (§6.1, §7, §10.2). 첫 로그인(임시 비밀번호)에는 비밀번호 변경 화면만 보인다. **B·C·D 함수와 탭 코드는 바뀌지 않는다.**  
+> **v2.8 변경 요약:** **계정은 관리자가 만든다** (가입 신청 방식 대체, 실제 병원처럼 전산 담당이 계정·권한을 준다). 실제로 써 보니 가입 신청 때 비밀번호를 잘못 넣으면(한글 입력 등) 되돌릴 방법이 없었다. A 함수 `request_signup` 삭제, `create_user`·`reset_password`(비밀번호 분실 시 같은 UID로 임시 비밀번호)·`delete_user`(업무 기록 없는 계정만)·`change_password` 추가, `login` 반환에 `must_change_password`, `set_user_access`의 role은 None 불가 (§4). `users`에서 승인 대기 상태를 빼고 `must_change_password` 추가 (§5). 권한표·화면표·계정 생성 방법 (§6.1, §7, §10.2). 첫 로그인(임시 비밀번호)에는 비밀번호 변경 화면만 보인다. **B·C·D 함수와 탭 코드는 바뀌지 않는다.**  
 > **v2.7 변경 요약:** 2차 회의(11/29) 결정과 새 화면 흐름(#74) 반영. (1) **화면 흐름** — 탭 나열 대신 케이스 목록 → 케이스 화면 → 작업 화면(뷰어·자동 점검·검토 탭). A 화면 파일 `ui/case_view.py`·`ui/case_work.py` 추가 (§1, §2, §7). (2) **등록 담당자 범위** — 본인 등록 건의 작업 화면에서 **영상 뷰어 탭만** 보인다 (§6.1, §7). (3) **중복 등록 방지** — 같은 파일(SHA-256)이 이미 등록돼 있으면 `save_case`가 `ValidationError`, `images.file_hash` 추가 (§4, §5). (4) **케이스 삭제** — A 함수 `delete_case` 추가, **접수(`registered`) 상태만** 등록자 본인·admin이 삭제 (§4, §5, §6.1). **B·C·D 함수 시그니처와 탭 코드는 바뀌지 않는다** — 접수 상태에는 D의 이력·메모·리포트가 없으므로 삭제가 D 데이터를 지우지 않는다.  
 > **v2.6 변경 요약:** **가입 신청 → 관리자 승인** 추가 (이슈 #38, A·B·D 동의). 직원이 로그인 화면에서 가입을 신청하면 승인 대기(`role` 없음·`active` false) 계정이 생기고, 관리자가 새 **사용자 관리** 탭에서 역할을 정해 승인한다. A 함수 `request_signup`·`list_users`·`set_user_access` 추가 (§4), `users`에 `email` 필드·승인 대기 상태 (§5), 권한표 (§6.1), 화면표·세션 키 (§7), 파일 (§2), 계정 생성 방법 (§10.2). **기존 함수 시그니처와 B·C·D 코드는 바뀌지 않는다** — 승인 대기 계정은 `get_user_role`이 지금처럼 거절한다.  
 > **v2.5 변경 요약:** Git 협업 규칙만 바뀜 (11/27 회의 결정, 함수·데이터 계약은 그대로). (1) 코드 PR은 그대로 **1명 이상 Approve** 후 머지 (과제 안내문). (2) **머지 직전 확인 의무화** — 머지 직전에 최신 main을 합치고 `pytest` 통과를 PR 댓글로 남긴다. (3) 열린 PR은 **팀 전체 3개까지**, 브랜치 작업은 PR 수와 상관없이 계속한다 ("열린 PR이 있으면 작업 중지" 규칙 대체). (4) 계약·규칙 변경 PR도 **1명 이상 Approve**로 머지 (영향받는 팀원 전원 리뷰 요청·채팅 알림). 상세는 `docs/GIT_RULES.md` §5 (§15 리뷰).  
@@ -338,10 +338,19 @@ def create_user(email: str, display_name: str, role: str, temp_password: str, *,
     이메일 형식·이름 1~40자·모르는 역할·임시 비밀번호 8자 미만·이미 있는 이메일 → ValidationError.
     admin이 아니면 PermissionDeniedError. 비밀번호는 저장·로그하지 않는다 (Firebase Auth에만 전달)."""
 
+def reset_password(uid: str, temp_password: str, *, actor_uid: str) -> None:
+    """admin만. 비밀번호를 잊은 직원의 비밀번호를 **같은 UID 그대로** 임시 비밀번호로 바꾸고
+    must_change_password=True로 저장한다 (다음 로그인 때 본인이 다시 바꾼다).
+    UID가 유지되므로 등록·배정 케이스와 이력 연결이 그대로다. 임시 비밀번호 8자 미만 → ValidationError,
+    없는 uid → NotFoundError, admin이 아니면 PermissionDeniedError. 비밀번호는 저장·로그하지 않는다."""
+
 def delete_user(uid: str, *, actor_uid: str) -> None:
-    """admin만. Firebase Auth 계정과 users/{uid} 문서를 지운다. 자기 자신 → ValidationError,
-    없는 uid → NotFoundError. 그 사람이 남긴 케이스·이력의 uid는 그대로 두고 화면에는 '(삭제된 사용자)'로 보인다.
-    퇴사자처럼 기록을 남겨야 하면 삭제 대신 set_user_access(active=False)로 비활성화한다."""
+    """admin만. **업무 기록이 하나도 없는 계정**(잘못 만든 계정 등)만 Firebase Auth 계정과 users/{uid} 문서를 지운다.
+    기록 확인: cases.registered_by·cases.assigned_reviewer_uid·case_events.actor_uid·review_notes.author_uid·
+    reports.author_uid·processing_runs.actor_uid·quality_checks.actor_uid 중 하나라도 이 uid면 ValidationError
+    ("기록이 있는 계정은 삭제할 수 없습니다. 비활성화를 쓰세요"). 자기 자신 → ValidationError, 없는 uid → NotFoundError.
+    따라서 삭제된 UID가 업무 기록에 남지 않고, B·C·D 화면에 따로 표시 처리가 필요 없다.
+    퇴사자는 삭제하지 않고 set_user_access(active=False)로 비활성화한다 (기록·이름 유지)."""
 
 def change_password(uid: str, current_password: str, new_password: str) -> None:
     """본인만(화면이 로그인한 uid를 넘긴다). 현재 비밀번호를 Firebase로 다시 확인한 뒤 새 비밀번호로 바꾸고
@@ -591,7 +600,8 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 재검토 요청 | X | O | O |
 | 메모·리포트 | X | O | O |
 | 내 비밀번호 변경 | O | O | O |
-| 계정 만들기·삭제, 사용자 목록·역할 변경·비활성화 | X | X | O |
+| 계정 만들기·비밀번호 초기화, 사용자 목록·역할 변경·비활성화 | X | X | O |
+| 계정 삭제 (업무 기록이 없는 계정만) | X | X | O |
 
 **권한 범위:** `registrar`는 자신이 등록한 케이스, `reviewer`는 자신에게 배정된 케이스만 조회. `admin`은 전부. 검색·파일 다운로드·메모·이력 조회에서도 동일한 필터를 적용한다.
 
@@ -621,7 +631,7 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 |---|---|---|---|---|
 | 로그인 | **A** (`ui/login.py`) | A | `login` | 로그인/로그아웃, 역할, 권한 오류 (가입 신청 없음 — 계정은 관리자가 만든다, v2.8) |
 | 비밀번호 변경 | **A** (`ui/login.py`) | A | `change_password` | 현재·새·새 확인 비밀번호. 헤더 [비밀번호 변경]으로 열고, **임시 비밀번호로 처음 로그인하면 이 화면만 보인다** (`nav_screen="password"`) |
-| 사용자 관리 | **A** (`ui/admin_users.py`) | A | `create_user`, `delete_user`, `list_users`, `set_user_access` | [계정 만들기](이메일·이름·역할·임시 비밀번호), 사용자 목록, 역할 변경·비활성화·다시 사용·삭제. **admin에게만 목록 화면의 [사용자 관리] 버튼이 보인다** (`nav_screen="users"`) |
+| 사용자 관리 | **A** (`ui/admin_users.py`) | A | `create_user`, `reset_password`, `delete_user`, `list_users`, `set_user_access` | [계정 만들기](이메일·이름·역할·임시 비밀번호), 사용자 목록, 역할 변경·비활성화·다시 사용, **[비밀번호 초기화]**(같은 UID, 임시 비밀번호), [삭제](기록 없는 계정만, 한 번 더 확인). **admin에게만 목록 화면의 [사용자 관리] 버튼이 보인다** (`nav_screen="users"`) |
 | 케이스 목록 | **A** (`ui/case_list.py`) | A | `search_cases` | 케이스 ID, 검사 종류, 담당자, 업무 상태, 자동 점검 상태 (처리할 업무/재검토 요청/완료된 업무 구분, 고르는 필터), 줄마다 [열기] |
 | 케이스 화면 | **A** (`ui/case_view.py`) | A·D | `load_case`, `load_image`, `assign_case`, `transition_case`, `delete_case` | 진행 단계(접수→배정→검토 중→완료), 영상과 검사 정보, 역할별 작업(배정·검토 시작·재개·삭제), 작업 화면 열기 |
 | 작업 화면 | **A** (`ui/case_work.py`) + B·C·D 탭 | — | `load_case` | 케이스 머리 부분, 케이스 화면·목록으로 돌아가기, 아래에 영상 뷰어·자동 점검·검토 탭. **등록 담당자에게는 영상 뷰어 탭만** 보인다 (§6.1). 검토자는 [검토 시작] 뒤에 연다 |
@@ -773,7 +783,7 @@ sample_data/*.jpg
 
 ### 10.2 역할별 테스트 계정 생성 (A가 Firebase Console에서 직접 생성)
 
-> **첫 관리자 계정만** 아래 방법으로 Firebase Console에서 직접 만든다 (앱 안에는 아직 승인해 줄 관리자가 없으므로). v2.8부터 나머지 계정은 **관리자가 사용자 관리 화면에서 [계정 만들기]**로 만들고(임시 비밀번호), 직원은 첫 로그인 때 비밀번호를 바꾼다. 계정은 서버(Admin SDK)가 만들므로 Firebase Authentication의 공개 가입은 꺼 둔다. 비밀번호를 잊으면 관리자가 계정을 지우고 다시 만든다 (비밀번호 찾기는 범위 밖).
+> **첫 관리자 계정만** 아래 방법으로 Firebase Console에서 직접 만든다 (앱 안에는 아직 승인해 줄 관리자가 없으므로). v2.8부터 나머지 계정은 **관리자가 사용자 관리 화면에서 [계정 만들기]**로 만들고(임시 비밀번호), 직원은 첫 로그인 때 비밀번호를 바꾼다. 계정은 서버(Admin SDK)가 만들므로 Firebase Authentication의 공개 가입은 꺼 둔다. 비밀번호를 잊으면 관리자가 **[비밀번호 초기화]**로 같은 계정(UID 유지)에 임시 비밀번호를 준다 — 계정을 지우고 다시 만들면 UID가 바뀌어 기존 등록·배정 케이스와 연결이 끊긴다. 이메일로 비밀번호 찾기는 범위 밖.
 
 | 계정 | 이메일 | 역할 | 용도 |
 |---|---|---|---|
@@ -1024,7 +1034,7 @@ Firebase 설정(§10)과 JCloud 배포(§11)는 A가 이후 진행하며 팀원 
 
 | 담당 | 외부에 제공할 필수 API | 담당 UI | 코드/시험 증거 |
 |---|---|---|---|
-| **A** 이아림 | `save_case`, `load_case`, `load_image`, `search_cases`, `save_processing_run`, `get_processing_runs`, `save_quality_check`, `delete_case`, `login`, `get_user_role`, `create_user`, `delete_user`, `change_password`, `list_users`, `set_user_access`, `get_db` | `app.py`, `ui/style.py`, 로그인·비밀번호 변경·케이스 목록·케이스·작업·영상 등록·사용자 관리 화면 | `src/services/*`, `test_cases.py`, 배포·권한 점검 |
+| **A** 이아림 | `save_case`, `load_case`, `load_image`, `search_cases`, `save_processing_run`, `get_processing_runs`, `save_quality_check`, `delete_case`, `login`, `get_user_role`, `create_user`, `reset_password`, `delete_user`, `change_password`, `list_users`, `set_user_access`, `get_db` | `app.py`, `ui/style.py`, 로그인·비밀번호 변경·케이스 목록·케이스·작업·영상 등록·사용자 관리 화면 | `src/services/*`, `test_cases.py`, 배포·권한 점검 |
 | **B** 김지빈 | `apply_clahe`, `get_roi_stats` | `ui/viewer.py` (뷰어·ROI 탭) | `clahe.py`, `roi.py`, 단위 테스트 결과 |
 | **C** 박철우 | `apply_gaussian`, `check_quality`, `dicom_io.is_dicom` / `read_tags` / `to_gray` + 샘플 영상 확보 | `ui/quality_panel.py` (자동 점검 탭) | `gaussian.py`, `checker.py`, `dicom_io.py`, `download_lidc.py`, 점검 실험표/한계 |
 | **D** 이지우 | `apply_median`, `check_transition`, `transition_case`, `assign_case`, `add_review_note`, `get_case_history` | `ui/workflow_panel.py` (검토·이력 탭) | `median.py`, `workflow.py`, 상태전이/이력 테스트 |
