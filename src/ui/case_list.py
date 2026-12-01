@@ -11,6 +11,7 @@ import html
 
 import streamlit as st
 
+from src.config import is_dev_mode
 from src.errors import AppError
 from src.services import auth
 from src.services.cases import search_cases
@@ -127,7 +128,7 @@ def render() -> None:
     title_col, users_col, add_col = st.columns([4, 1, 1])
     with title_col:
         style.page_header("케이스 목록", "케이스를 열어 배정·검토·영상 처리를 진행합니다.")
-    if user.get("role") == "admin":
+    if user.get("role") == "admin" and not is_dev_mode():  # 개발 모드에는 실제 계정이 없다 (PR #85 리뷰)
         users_col.button("사용자 관리", key="case_list_users", use_container_width=True, on_click=_go_users)
     if user.get("role") in REGISTER_ROLES:
         add_col.button(r"\+ 케이스 등록", type="primary", key="case_list_add", use_container_width=True,

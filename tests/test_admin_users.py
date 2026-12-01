@@ -216,3 +216,13 @@ def test_delete_account_with_records_is_refused(users):
     at.button(key="admin_users_delete_yes_uid_rev").click().run()
     assert not at.exception
     assert "uid_rev" in table and "삭제할 수 없습니다" in _texts(at)
+
+
+def test_dev_mode_hides_account_buttons(monkeypatch):
+    """PR #85 리뷰: 개발 모드에는 실제 계정이 없으므로 [사용자 관리]·[비밀번호 변경]을 보이지 않는다."""
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    assert not at.exception
+    keys = {b.key for b in at.button}
+    assert "case_list_users" not in keys and "auth_password_open" not in keys
+    assert any(e.value == "케이스 목록" for e in at.subheader)
