@@ -3,6 +3,7 @@
 케이스 화면에서 [검토 시작]·[작업 화면 열기]를 누르면 온다 (nav_screen="work").
   ← 케이스 화면 · 케이스 제목·상태·진행 단계 (한 줄)
 이 아래에 app.py가 그 케이스의 영상 뷰어·ROI(B), 자동 점검(C), 검토·이력(D) 탭을 붙인다.
+등록 담당자에게는 영상 뷰어 탭만 붙인다 (visible_tabs, 계약 v2.7 §6.1).
 """
 
 import html
@@ -12,6 +13,18 @@ import streamlit as st
 from src.errors import AppError
 from src.services.cases import load_case
 from src.ui import case_view, style
+
+
+#: 등록 담당자가 작업 화면에서 볼 수 있는 탭 (계약 v2.7 §6.1·§7: 영상 뷰어 탭만).
+#: 자동 점검 결과는 등록 화면·케이스 화면에서 확인하고, 검토·이력은 검토자·관리자의 일이다.
+REGISTRAR_TABS = ("영상 뷰어·ROI",)
+
+
+def visible_tabs(role: str | None, tab_names: list[str]) -> list[str]:
+    """이 역할이 작업 화면에서 볼 탭 이름 (순서 유지). 등록 담당자는 영상 뷰어 탭만, 나머지는 전부."""
+    if role == "registrar":
+        return [name for name in tab_names if name in REGISTRAR_TABS]
+    return list(tab_names)
 
 
 def _back() -> None:

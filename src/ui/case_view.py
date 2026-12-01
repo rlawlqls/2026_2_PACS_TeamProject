@@ -17,7 +17,8 @@ from src.services import auth, workflow
 from src.services.cases import load_case, load_image
 from src.ui import style
 
-#: 회의(11/29)에서 등록 담당자의 영상 처리·ROI 허용 여부를 정하면 이 값만 바꾼다 (계약 §6.1 현재: 본인 등록 건 허용).
+#: 등록 담당자도 본인 등록 건의 작업 화면을 연다. 단, 영상 뷰어 탭만 보인다 (2차 회의 결정, 계약 v2.7 §6.1·§7,
+#: case_work.visible_tabs).
 REGISTRAR_CAN_PROCESS = True
 
 STEPS = ["접수", "배정", "검토 중", "완료"]
@@ -71,7 +72,8 @@ def can_open_work(role: str | None, uid: str, case: dict) -> bool:
 def _hint(role: str | None, case: dict, actions: list[str]) -> str:
     status = case.get("status")
     if role == "registrar":
-        return "접수 담당자는 등록한 케이스를 조회할 수 있어요. 배정과 검토는 관리자·검토자가 해요."
+        return ("접수 담당자는 등록한 케이스의 영상 뷰어(처리·ROI)를 쓸 수 있어요. "
+                "자동 점검 결과는 왼쪽에서 확인하고, 배정과 검토는 관리자·검토자가 해요.")
     if status == "reviewing":
         return "검토 중이에요. 작업 화면에서 영상 처리·자동 점검·메모·완료를 해요."
     if status == "completed":
@@ -142,7 +144,8 @@ def _actions_panel(case: dict, role: str | None, uid: str) -> None:
         st.button("검토 재개", key="case_view_resume", use_container_width=True,
                   on_click=_do_transition, args=(case["case_id"], "resume_review", uid, "검토를 재개했어요."))
     if can_open_work(role, uid, case):
-        st.button("작업 화면 열기 (영상 뷰어·자동 점검·검토)", key="case_view_work", use_container_width=True,
+        label = "영상 뷰어 열기" if role == "registrar" else "작업 화면 열기 (영상 뷰어·자동 점검·검토)"
+        st.button(label, key="case_view_work", use_container_width=True,
                   type="secondary" if actions else "primary", on_click=_go_work)
     st.caption(_hint(role, case, actions))
 

@@ -58,8 +58,10 @@ elif screen == "case":
     case_view.render()
 elif screen == "work":
     if case_work.render():
-        for tab, (_, render_tab) in zip(st.tabs([name for name, _ in WORK_TABS]), WORK_TABS):
+        shown = case_work.visible_tabs(user.get("role"), [name for name, _ in WORK_TABS])  # 등록 담당: 뷰어만
+        renders = dict(WORK_TABS)
+        for tab, name in zip(st.tabs(shown), shown):
             with tab:
-                render_tab()
+                renders[name]()
 else:
     case_list.render()
