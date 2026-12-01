@@ -63,6 +63,16 @@ def _verify_id_token(id_token: str) -> str:
     return firebase_auth.verify_id_token(id_token)["uid"]
 
 
+def _firebase_error_code(response) -> str:
+    """Firebase Auth 오류 응답의 코드만 꺼낸다. 대문자·숫자·밑줄 외의 글자는 버린다 (개인정보가 섞이지 않게)."""
+    try:
+        message = str(((response.json() or {}).get("error") or {}).get("message") or "")
+    except Exception:
+        return "UNKNOWN"
+    code = message.split(":", 1)[0].strip()
+    return code if re.fullmatch(r"[A-Z0-9_]{1,60}", code) else "UNKNOWN"
+
+
 def login(email: str, password: str) -> dict:
     """Firebase Auth REST 로그인(§10.5). 반환 {'uid','role','display_name','id_token'};
     실패하면 PermissionDeniedError (원인은 구분하지 않는 일반 메시지)."""
@@ -87,6 +97,9 @@ def login(email: str, password: str) -> dict:
         raise PermissionDeniedError(LOGIN_UNAVAILABLE) from None
 
     if response.status_code != 200:
+        # 화면에는 원인을 구분하지 않지만, 운영자가 원인을 알 수 있게 Firebase 거절 코드만 남긴다
+        # (예: INVALID_LOGIN_CREDENTIALS, TOO_MANY_ATTEMPTS_TRY_LATER). 이메일·비밀번호는 남기지 않는다.
+        logger.warning("로그인 거절: HTTP %s %s", response.status_code, _firebase_error_code(response))
         raise PermissionDeniedError(LOGIN_FAILED)
     try:
         id_token = (response.json() or {}).get("idToken")

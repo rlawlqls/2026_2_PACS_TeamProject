@@ -336,3 +336,20 @@ def test_user_management_not_available_in_dev_mode(admin_db, monkeypatch):
         auth.list_users(actor_uid="dev-admin")
     with pytest.raises(ValidationError, match="개발 모드"):
         auth.set_user_access("uid_wait_a", "reviewer", True, actor_uid="dev-admin")
+
+
+# --- 로그인 거절 원인 기록 (운영자 진단용) -------------------------------------------
+
+@pytest.mark.parametrize("message, code", [
+    ("INVALID_LOGIN_CREDENTIALS", "INVALID_LOGIN_CREDENTIALS"),
+    ("TOO_MANY_ATTEMPTS_TRY_LATER : Access disabled due to many failed attempts", "TOO_MANY_ATTEMPTS_TRY_LATER"),
+    ("weird message with user@pacs.test", "UNKNOWN"),   # 코드 모양이 아니면 원문을 남기지 않는다
+])
+def test_login_rejection_logs_only_firebase_code(firebase, monkeypatch, caplog, message, code):
+    monkeypatch.setattr(auth.requests, "post",
+                        lambda *a, **k: FakeResponse(400, {"error": {"message": message}}))
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(PermissionDeniedError, match="올바르지 않습니다"):  # 화면 문구는 그대로
+        auth.login("rev@pacs.test", PASSWORD)
+    assert code in caplog.text
+    assert PASSWORD not in caplog.text and "rev@pacs.test" not in caplog.text and "user@pacs.test" not in caplog.text
