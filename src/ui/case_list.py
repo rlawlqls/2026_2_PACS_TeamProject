@@ -79,6 +79,10 @@ def _go_register() -> None:
     st.session_state["nav_screen"] = "register"
 
 
+def _go_users() -> None:
+    st.session_state["nav_screen"] = "users"
+
+
 ALL = "전체"
 EXAM_OPTIONS = {ALL: ALL, "X-ray": "X-ray", "CT": "CT", "MRI": "MRI", "기타": "Other"}  # 화면 → 저장값 (§3.3)
 QUALITY_OPTIONS = {ALL: "any", "점검 전": None, "경고 없음": "pass", "확인 필요": "needs_check"}
@@ -120,9 +124,11 @@ def _pick_group(group: str) -> None:
 
 def render() -> None:
     user = st.session_state.get("auth_user", {})
-    title_col, add_col = st.columns([5, 1])
+    title_col, users_col, add_col = st.columns([4, 1, 1])
     with title_col:
         style.page_header("케이스 목록", "케이스를 열어 배정·검토·영상 처리를 진행합니다.")
+    if user.get("role") == "admin":
+        users_col.button("사용자 관리", key="case_list_users", use_container_width=True, on_click=_go_users)
     if user.get("role") in REGISTER_ROLES:
         add_col.button(r"\+ 케이스 등록", type="primary", key="case_list_add", use_container_width=True,
                        on_click=_go_register)
