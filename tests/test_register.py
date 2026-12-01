@@ -126,7 +126,7 @@ def test_registration_kept_when_quality_check_fails(dev, samples, monkeypatch):
     assert outcome["quality"] is None and "완료하지 못했습니다" in outcome["quality_error"]
     case = cases.load_case(outcome["case_id"], actor_uid=DEV_USER["uid"])
     assert case["latest_quality_status"] is None
-    assert "자동 점검 탭" in register.RECHECK_HINT
+    assert "자동 점검 탭" in register.RECHECK_HINT and "관리자나 검토자" in register.RECHECK_HINT  # 등록 담당은 탭을 못 연다
 
 
 def test_unreadable_dicom_tags_show_manual_input_notice(monkeypatch):
