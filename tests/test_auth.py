@@ -54,7 +54,7 @@ def firebase(fake_db, monkeypatch):
 
 def test_login_returns_contract_fields(firebase):
     user = auth.login("rev@pacs.test", PASSWORD)
-    assert set(user) == {"uid", "role", "display_name", "id_token"}
+    assert set(user) == {"uid", "role", "display_name", "id_token", "must_change_password"}  # v2.8
     assert user["uid"] == "uid_rev" and user["role"] == "reviewer" and user["display_name"] == "김검토"
     assert firebase[0]["params"] == {"key": API_KEY} and firebase[0]["timeout"]
 
@@ -136,9 +136,9 @@ def test_password_and_token_never_logged(firebase, caplog):
 
 # --- display_names (케이스 목록 담당자 칸) ---------------------------------------
 
-def test_display_names_reads_users_and_fills_unknown(firebase):
+def test_display_names_reads_users_and_marks_deleted(firebase):
     names = auth.display_names(["uid_rev", "uid_missing", None, ""])
-    assert names == {"uid_rev": "김검토", "uid_missing": "(알 수 없음)"}
+    assert names == {"uid_rev": "김검토", "uid_missing": "(삭제된 사용자)"}  # 문서가 없으면 지운 계정
 
 
 def test_display_names_never_raises_when_firestore_fails(firebase, monkeypatch):
@@ -162,180 +162,219 @@ def test_list_reviewers_empty_when_firestore_fails(firebase, monkeypatch):
     assert auth.list_reviewers() == []
 
 
-# --- 가입 신청 (v2.6, #38) -------------------------------------------------------
+# --- 계정 관리: 관리자가 만들고 본인은 비밀번호만 (v2.8, #38·#78) ---------------------
+
+NEW_PW = "new-password-1234"
+
 
 @pytest.fixture
-def signup(firebase, fake_db, monkeypatch):
-    """가짜 Auth 계정 생성: 이미 있는 이메일은 거절, 만든 uid와 지운 uid를 기록."""
-    created, deleted = [], []
-    existing = {"rev@pacs.test"}
+def accounts(firebase, fake_db, monkeypatch):
+    """관리자 1명 추가 + 가짜 Auth(계정 생성·삭제·비밀번호 변경). 만든·지운·바꾼 기록을 돌려준다."""
+    from src.errors import ValidationError
+
+    fake_db.data["users"]["uid_admin"] = {"display_name": "최관리", "email": "admin@pacs.test",
+                                          "role": "admin", "active": True}
+    fake_db.data["users"]["uid_rev"]["email"] = "rev@pacs.test"
+    log = {"created": [], "deleted": [], "passwords": {}}
+    existing = {"rev@pacs.test", "admin@pacs.test"}
 
     def fake_create(email, password, display_name):
         if email in existing:
-            raise auth.ValidationError("이미 가입된 이메일입니다.")
+            raise ValidationError("이미 등록된 이메일입니다. 사용자 목록을 확인해 주세요.")
         existing.add(email)
-        uid = f"uid_new{len(created)}"
-        created.append((uid, email, display_name))
+        uid = f"uid_new{len(log['created'])}"
+        log["created"].append((uid, email, display_name))
         return uid
 
     monkeypatch.setattr(auth, "_create_auth_user", fake_create)
-    monkeypatch.setattr(auth, "_delete_auth_user", deleted.append)
-    return fake_db, created, deleted
+    monkeypatch.setattr(auth, "_delete_auth_user", log["deleted"].append)
+    monkeypatch.setattr(auth, "_update_auth_password", lambda uid, pw: log["passwords"].__setitem__(uid, pw))
+    return fake_db, log
 
 
-def test_signup_creates_pending_user(signup):
-    db, created, _ = signup
-    uid = auth.request_signup("  New.Staff@Hospital.test ", PASSWORD, " 이신입 ")
+def test_create_user_by_admin_sets_role_and_temp_password_flag(accounts):
+    db, log = accounts
+    uid = auth.create_user("  New.Staff@Hospital.test ", " 이신입 ", "reviewer", PASSWORD, actor_uid="uid_admin")
     doc = db.data["users"][uid]
     assert doc["email"] == "new.staff@hospital.test" and doc["display_name"] == "이신입"
-    assert doc["role"] is None and doc["active"] is False  # 승인 대기
-    assert "password" not in doc and PASSWORD not in str(doc)
+    assert doc["role"] == "reviewer" and doc["active"] is True and doc["must_change_password"] is True
+    assert PASSWORD not in str(doc)  # 비밀번호는 Firestore에 남기지 않는다
+    assert auth.get_user_role(uid) == "reviewer"  # 바로 로그인할 수 있는 계정
 
 
-def test_pending_user_login_shows_waiting_message(signup):
-    db, _, _ = signup
-    db.data["users"]["uid_wait"] = {"display_name": "대기", "email": "w@pacs.test", "role": None, "active": False}
-    with pytest.raises(PermissionDeniedError, match="승인 대기"):
-        auth.get_user_role("uid_wait")
+def test_login_reports_must_change_password(accounts):
+    db, _ = accounts
+    db.data["users"]["uid_rev"]["must_change_password"] = True
+    assert auth.login("rev@pacs.test", PASSWORD)["must_change_password"] is True
+    db.data["users"]["uid_rev"]["must_change_password"] = False
+    assert auth.login("rev@pacs.test", PASSWORD)["must_change_password"] is False
 
 
-@pytest.mark.parametrize("email, password, name", [
-    ("not-an-email", PASSWORD, "이름"),
-    ("a@b", PASSWORD, "이름"),
-    ("x@pacs.test", "short", "이름"),
-    ("x@pacs.test", PASSWORD, "   "),
-    ("x@pacs.test", PASSWORD, "가" * 41),
-], ids=["email", "email_no_dot", "short_password", "blank_name", "long_name"])
-def test_signup_rejects_bad_input(signup, email, password, name):
+@pytest.mark.parametrize("email, name, role, password", [
+    ("not-an-email", "이름", "reviewer", PASSWORD),
+    ("x@pacs.test", "   ", "reviewer", PASSWORD),
+    ("x@pacs.test", "가" * 41, "reviewer", PASSWORD),
+    ("x@pacs.test", "이름", "doctor", PASSWORD),
+    ("x@pacs.test", "이름", None, PASSWORD),
+    ("x@pacs.test", "이름", "reviewer", "short"),
+    ("rev@pacs.test", "중복", "reviewer", PASSWORD),
+], ids=["email", "blank_name", "long_name", "unknown_role", "no_role", "short_password", "existing_email"])
+def test_create_user_rejects_bad_input(accounts, email, name, role, password):
     from src.errors import ValidationError
 
-    _, created, _ = signup
+    db, log = accounts
+    before = set(db.data["users"])
     with pytest.raises(ValidationError):
-        auth.request_signup(email, password, name)
-    assert created == []
+        auth.create_user(email, name, role, password, actor_uid="uid_admin")
+    assert set(db.data["users"]) == before and log["created"] == []
 
 
-def test_signup_rejects_existing_email(signup):
-    from src.errors import ValidationError
+@pytest.mark.parametrize("actor", ["uid_reg", "uid_rev", "uid_off", ""])
+def test_account_management_only_admin(accounts, actor):
+    db, log = accounts
+    with pytest.raises(PermissionDeniedError):
+        auth.create_user("x@pacs.test", "이름", "admin", PASSWORD, actor_uid=actor)  # 스스로 관리자 만들기 시도
+    with pytest.raises(PermissionDeniedError):
+        auth.delete_user("uid_rev", actor_uid=actor)
+    with pytest.raises(PermissionDeniedError):
+        auth.list_users(actor_uid=actor)
+    with pytest.raises(PermissionDeniedError):
+        auth.set_user_access("uid_reg", "admin", True, actor_uid=actor)
+    assert log["created"] == [] and log["deleted"] == [] and "uid_rev" in db.data["users"]
 
-    with pytest.raises(ValidationError, match="이미 가입"):
-        auth.request_signup("rev@pacs.test", PASSWORD, "중복")
 
+def test_create_user_removes_auth_account_when_saving_fails(accounts, monkeypatch):
+    from conftest import FakeDocument
 
-def test_signup_removes_auth_account_when_saving_fails(signup, monkeypatch):
-    db, created, deleted = signup
+    db, log = accounts
 
     def broken_set(self, data):
         raise RuntimeError("firestore down")
 
-    from conftest import FakeDocument
     monkeypatch.setattr(FakeDocument, "set", broken_set)
     with pytest.raises(StorageError):
-        auth.request_signup("x@pacs.test", PASSWORD, "이름")
-    assert deleted == [created[0][0]]  # 반쪽 계정이 남지 않게 정리
+        auth.create_user("x@pacs.test", "이름", "reviewer", PASSWORD, actor_uid="uid_admin")
+    assert log["deleted"] == [log["created"][0][0]]  # 반쪽 계정이 남지 않게 정리
 
 
-def test_signup_not_available_in_dev_mode(signup, monkeypatch):
-    from src.errors import ValidationError
-
-    monkeypatch.setenv("APP_ENV", "development")
-    with pytest.raises(ValidationError, match="개발 모드"):
-        auth.request_signup("x@pacs.test", PASSWORD, "이름")
-
-
-def test_signup_password_never_logged(signup, caplog):
-    caplog.set_level(logging.DEBUG)
-    auth.request_signup("x@pacs.test", PASSWORD, "이름")
-    assert PASSWORD not in caplog.text
-
-
-# --- 사용자 관리: admin 전용 (v2.6, #38) -------------------------------------------
-
-@pytest.fixture
-def admin_db(firebase, fake_db):
-    """firebase 사용자 + 관리자 1명 + 승인 대기 2명."""
-    fake_db.data["users"].update({
-        "uid_admin": {"display_name": "최관리", "email": "admin@pacs.test", "role": "admin", "active": True},
-        "uid_wait_b": {"display_name": "나대기", "email": "b@pacs.test", "role": None, "active": False},
-        "uid_wait_a": {"display_name": "가대기", "email": "a@pacs.test", "role": None, "active": False},
-    })
-    return fake_db
-
-
-def test_list_users_pending_first_then_by_name(admin_db):
-    users = auth.list_users(actor_uid="uid_admin")
-    assert [u["uid"] for u in users[:2]] == ["uid_wait_a", "uid_wait_b"]  # 승인 대기가 먼저, 이름순
-    names = [u["display_name"] for u in users[2:]]
-    assert names == sorted(names)
-    assert set(users[0]) == {"uid", "email", "display_name", "role", "active", "created_at"}
-    assert users[0]["role"] is None and users[0]["active"] is False
-
-
-@pytest.mark.parametrize("actor", ["uid_reg", "uid_rev", "uid_off", "", "uid_wait_a"])
-def test_list_users_only_admin(admin_db, actor):
+def test_delete_user_removes_auth_account_and_document(accounts):
+    db, log = accounts
+    auth.delete_user("uid_rev", actor_uid="uid_admin")
+    assert log["deleted"] == ["uid_rev"] and "uid_rev" not in db.data["users"]
+    assert auth.display_names(["uid_rev"]) == {"uid_rev": "(삭제된 사용자)"}  # 남은 기록에서는 이렇게 보인다
     with pytest.raises(PermissionDeniedError):
-        auth.list_users(actor_uid=actor)
-
-
-def test_set_user_access_approves_pending_user(admin_db):
-    auth.set_user_access("uid_wait_a", "reviewer", True, actor_uid="uid_admin")
-    doc = admin_db.data["users"]["uid_wait_a"]
-    assert doc["role"] == "reviewer" and doc["active"] is True
-    assert auth.get_user_role("uid_wait_a") == "reviewer"  # 이제 로그인할 수 있다
-    assert ("uid_wait_a", "가대기") in auth.list_reviewers()  # 배정 후보에도 나타난다
-
-
-def test_set_user_access_deactivates_user(admin_db):
-    auth.set_user_access("uid_rev", "reviewer", False, actor_uid="uid_admin")
-    with pytest.raises(PermissionDeniedError, match="사용할 수 없는 계정"):
         auth.get_user_role("uid_rev")
 
 
-@pytest.mark.parametrize("uid, role, active", [
-    ("uid_wait_a", None, True),          # 역할 없이 승인
-    ("uid_wait_a", "doctor", True),      # 모르는 역할
-    ("uid_wait_a", "reviewer", "yes"),   # active가 bool이 아님
-    ("uid_admin", "admin", False),       # 자기 자신 비활성화
-    ("uid_admin", "reviewer", True),     # 자기 자신 admin 빼기
-], ids=["no_role", "unknown_role", "active_not_bool", "self_deactivate", "self_demote"])
-def test_set_user_access_rejects_bad_change(admin_db, uid, role, active):
+def test_delete_user_rejects_self_and_unknown(accounts):
+    from src.errors import NotFoundError, ValidationError
+
+    db, log = accounts
+    with pytest.raises(ValidationError, match="자기 자신"):
+        auth.delete_user("uid_admin", actor_uid="uid_admin")
+    with pytest.raises(NotFoundError):
+        auth.delete_user("uid_nobody", actor_uid="uid_admin")
+    assert log["deleted"] == [] and "uid_admin" in db.data["users"]
+
+
+def test_change_password_checks_current_and_clears_flag(accounts):
+    db, log = accounts
+    db.data["users"]["uid_rev"]["must_change_password"] = True
+    auth.change_password("uid_rev", PASSWORD, NEW_PW)
+    assert log["passwords"] == {"uid_rev": NEW_PW}
+    assert db.data["users"]["uid_rev"]["must_change_password"] is False
+
+
+@pytest.mark.parametrize("current, new, error", [
+    ("wrong-current", NEW_PW, PermissionDeniedError),   # 현재 비밀번호 틀림
+    ("", NEW_PW, PermissionDeniedError),
+    (PASSWORD, "short", "ValidationError"),             # 새 비밀번호 8자 미만
+    (PASSWORD, PASSWORD, "ValidationError"),            # 지금과 같음
+], ids=["wrong_current", "blank_current", "short_new", "same_as_current"])
+def test_change_password_rejects_bad_input(accounts, current, new, error):
     from src.errors import ValidationError
 
-    before = dict(admin_db.data["users"][uid])
+    db, log = accounts
+    db.data["users"]["uid_rev"]["must_change_password"] = True
+    with pytest.raises(ValidationError if error == "ValidationError" else error):
+        auth.change_password("uid_rev", current, new)
+    assert log["passwords"] == {} and db.data["users"]["uid_rev"]["must_change_password"] is True
+
+
+def test_change_password_rejects_inactive_account(accounts):
+    _, log = accounts
+    with pytest.raises(PermissionDeniedError):
+        auth.change_password("uid_off", PASSWORD, NEW_PW)
+    assert log["passwords"] == {}
+
+
+def test_list_users_sorted_by_name_with_fields(accounts):
+    users = auth.list_users(actor_uid="uid_admin")
+    names = [u["display_name"] for u in users]
+    assert names == sorted(names)
+    assert set(users[0]) == {"uid", "email", "display_name", "role", "active", "must_change_password", "created_at"}
+
+
+def test_set_user_access_deactivates_and_changes_role(accounts):
+    db, _ = accounts
+    auth.set_user_access("uid_rev", "reviewer", False, actor_uid="uid_admin")
+    with pytest.raises(PermissionDeniedError, match="사용할 수 없는 계정"):
+        auth.get_user_role("uid_rev")
+    auth.set_user_access("uid_rev", "registrar", True, actor_uid="uid_admin")
+    assert auth.get_user_role("uid_rev") == "registrar"
+
+
+@pytest.mark.parametrize("uid, role, active", [
+    ("uid_rev", None, True),           # 역할 없음 (v2.8에서는 불가)
+    ("uid_rev", "doctor", True),       # 모르는 역할
+    ("uid_rev", "reviewer", "yes"),    # active가 bool이 아님
+    ("uid_admin", "admin", False),     # 자기 자신 비활성화
+    ("uid_admin", "reviewer", True),   # 자기 자신 admin 빼기
+], ids=["no_role", "unknown_role", "active_not_bool", "self_deactivate", "self_demote"])
+def test_set_user_access_rejects_bad_change(accounts, uid, role, active):
+    from src.errors import ValidationError
+
+    db, _ = accounts
+    before = dict(db.data["users"][uid])
     with pytest.raises(ValidationError):
         auth.set_user_access(uid, role, active, actor_uid="uid_admin")
-    assert admin_db.data["users"][uid] == before
+    assert db.data["users"][uid] == before
 
 
-def test_set_user_access_only_admin_and_existing_user(admin_db):
+def test_set_user_access_unknown_user_and_storage_error(accounts, monkeypatch):
+    from conftest import FakeDocument
     from src.errors import NotFoundError
 
-    with pytest.raises(PermissionDeniedError):
-        auth.set_user_access("uid_wait_a", "admin", True, actor_uid="uid_reg")  # 접수 담당이 스스로 관리자 승격 시도
-    assert admin_db.data["users"]["uid_wait_a"]["role"] is None
     with pytest.raises(NotFoundError):
         auth.set_user_access("uid_nobody", "reviewer", True, actor_uid="uid_admin")
-
-
-def test_user_management_storage_errors(admin_db, monkeypatch):
-    from conftest import FakeDocument
 
     def broken_update(self, data):
         raise RuntimeError("firestore down")
 
     monkeypatch.setattr(FakeDocument, "update", broken_update)
     with pytest.raises(StorageError):
-        auth.set_user_access("uid_wait_a", "reviewer", True, actor_uid="uid_admin")
+        auth.set_user_access("uid_rev", "reviewer", True, actor_uid="uid_admin")
 
 
-def test_user_management_not_available_in_dev_mode(admin_db, monkeypatch):
+def test_account_management_not_available_in_dev_mode(accounts, monkeypatch):
     from src.errors import ValidationError
 
     monkeypatch.setenv("APP_ENV", "development")
-    with pytest.raises(ValidationError, match="개발 모드"):
-        auth.list_users(actor_uid="dev-admin")
-    with pytest.raises(ValidationError, match="개발 모드"):
-        auth.set_user_access("uid_wait_a", "reviewer", True, actor_uid="dev-admin")
+    for call in (lambda: auth.list_users(actor_uid="dev-admin"),
+                 lambda: auth.create_user("x@pacs.test", "이름", "reviewer", PASSWORD, actor_uid="dev-admin"),
+                 lambda: auth.delete_user("uid_rev", actor_uid="dev-admin"),
+                 lambda: auth.change_password("dev-admin", PASSWORD, NEW_PW)):
+        with pytest.raises(ValidationError, match="개발 모드"):
+            call()
+
+
+def test_account_passwords_never_logged(accounts, caplog):
+    caplog.set_level(logging.DEBUG)
+    auth.create_user("x@pacs.test", "이름", "reviewer", PASSWORD, actor_uid="uid_admin")
+    auth.change_password("uid_rev", PASSWORD, NEW_PW)
+    with pytest.raises(PermissionDeniedError):
+        auth.change_password("uid_rev", "wrong-current", NEW_PW)
+    assert PASSWORD not in caplog.text and NEW_PW not in caplog.text and "wrong-current" not in caplog.text
 
 
 # --- 로그인 거절 원인 기록 (운영자 진단용) -------------------------------------------

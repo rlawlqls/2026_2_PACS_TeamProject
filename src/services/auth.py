@@ -29,7 +29,7 @@ REQUEST_TIMEOUT = 10  # 초
 
 LOGIN_FAILED = "이메일 또는 비밀번호가 올바르지 않습니다."
 LOGIN_UNAVAILABLE = "지금은 로그인할 수 없습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요."
-PENDING_APPROVAL = "관리자 승인 대기 중입니다. 승인되면 로그인할 수 있습니다."
+DELETED_USER = "(삭제된 사용자)"
 
 MIN_PASSWORD_LENGTH = 8
 MAX_NAME_LENGTH = 40
@@ -46,8 +46,6 @@ def _load_user(uid: str) -> dict:
         logger.error("사용자 정보 조회 실패: %s", type(err).__name__)
         raise PermissionDeniedError(LOGIN_UNAVAILABLE) from None
     user = snap.to_dict() if snap.exists else None
-    if user and user.get("active") is not True and user.get("role") is None:
-        raise PermissionDeniedError(PENDING_APPROVAL)  # 가입 신청 후 아직 승인 전 (§4 request_signup)
     if not user or user.get("active") is not True:
         raise PermissionDeniedError("사용할 수 없는 계정입니다. 관리자에게 문의하세요.")
     if user.get("role") not in ROLES:
@@ -73,12 +71,8 @@ def _firebase_error_code(response) -> str:
     return code if re.fullmatch(r"[A-Z0-9_]{1,60}", code) else "UNKNOWN"
 
 
-def login(email: str, password: str) -> dict:
-    """Firebase Auth REST 로그인(§10.5). 반환 {'uid','role','display_name','id_token'};
-    실패하면 PermissionDeniedError (원인은 구분하지 않는 일반 메시지)."""
-    if not isinstance(email, str) or not email.strip() or not isinstance(password, str) or not password:
-        raise PermissionDeniedError(LOGIN_FAILED)
-
+def _sign_in(email: str, password: str):
+    """Firebase Auth REST signInWithPassword 응답을 돌려준다. 키가 없거나 연결이 안 되면 LOGIN_UNAVAILABLE."""
     api_key = os.environ.get("FIREBASE_WEB_API_KEY", "").strip()
     if not api_key:
         logger.error("FIREBASE_WEB_API_KEY가 설정되지 않음")
@@ -95,7 +89,17 @@ def login(email: str, password: str) -> dict:
         # 예외 문자열에는 URL(API 키 포함)이 들어갈 수 있어 종류만 남긴다.
         logger.error("로그인 서버 연결 실패: %s", type(err).__name__)
         raise PermissionDeniedError(LOGIN_UNAVAILABLE) from None
+    return response
 
+
+def login(email: str, password: str) -> dict:
+    """Firebase Auth REST 로그인(§10.5). 반환 {'uid','role','display_name','id_token','must_change_password'};
+    실패하면 PermissionDeniedError (원인은 구분하지 않는 일반 메시지).
+    must_change_password=True면 관리자가 만든 임시 비밀번호이므로 화면이 비밀번호 변경부터 시킨다 (v2.8)."""
+    if not isinstance(email, str) or not email.strip() or not isinstance(password, str) or not password:
+        raise PermissionDeniedError(LOGIN_FAILED)
+
+    response = _sign_in(email, password)
     if response.status_code != 200:
         # 화면에는 원인을 구분하지 않지만, 운영자가 원인을 알 수 있게 Firebase 거절 코드만 남긴다
         # (예: INVALID_LOGIN_CREDENTIALS, TOO_MANY_ATTEMPTS_TRY_LATER). 이메일·비밀번호는 남기지 않는다.
@@ -124,6 +128,7 @@ def login(email: str, password: str) -> dict:
         "role": user["role"],
         "display_name": str(user.get("display_name") or ""),
         "id_token": id_token,
+        "must_change_password": user.get("must_change_password") is True,
     }
 
 
@@ -145,7 +150,10 @@ def display_names(uids) -> dict:
         db = firebase_client.get_db()
         for uid in wanted:
             snap = db.collection("users").document(uid).get()
-            name = (snap.to_dict() or {}).get("display_name") if snap.exists else None
+            if not snap.exists:
+                names[uid] = DELETED_USER  # 관리자가 지운 계정 (delete_user, v2.8)
+                continue
+            name = (snap.to_dict() or {}).get("display_name")
             if isinstance(name, str) and name.strip():
                 names[uid] = name.strip()
     except Exception as err:
@@ -180,13 +188,16 @@ def get_user_role(uid: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 가입 신청 (v2.6, 이슈 #38)
+# 계정 관리 — 관리자가 만들고, 본인은 비밀번호만 바꾼다 (v2.8, 이슈 #38·#78)
 # ---------------------------------------------------------------------------
+
+DEV_MODE_USERS = "개발 모드에는 실제 사용자 계정이 없어 계정 관리를 할 수 없습니다. 배포 모드에서 확인해 주세요."
+
 
 def _create_auth_user(email: str, password: str, display_name: str) -> str:
     """Admin SDK로 Firebase Auth 계정을 만들고 uid를 돌려준다 (테스트에서 바꿔 끼운다).
 
-    서버가 계정을 만들므로 Firebase 콘솔의 공개 가입(사용자 작업 → 생성)은 꺼 둔 채로 동작한다.
+    서버가 계정을 만들므로 Firebase 콘솔의 공개 가입은 꺼 둔 채로 동작한다.
     """
     from firebase_admin import auth as firebase_auth
 
@@ -194,70 +205,26 @@ def _create_auth_user(email: str, password: str, display_name: str) -> str:
     try:
         return firebase_auth.create_user(email=email, password=password, display_name=display_name).uid
     except firebase_auth.EmailAlreadyExistsError:
-        raise ValidationError("이미 가입된 이메일입니다. 로그인하거나 관리자에게 문의하세요.") from None
+        raise ValidationError("이미 등록된 이메일입니다. 사용자 목록을 확인해 주세요.") from None
 
 
 def _delete_auth_user(uid: str) -> None:
-    """가입 기록 저장이 실패했을 때 방금 만든 Auth 계정을 지운다 (반쪽 계정 방지)."""
+    """Firebase Auth 계정을 지운다. 이미 없으면 그대로 둔다 (테스트에서 바꿔 끼운다)."""
     from firebase_admin import auth as firebase_auth
 
-    firebase_auth.delete_user(uid)
-
-
-def request_signup(email: str, password: str, display_name: str) -> str:
-    """가입 신청. 서버(Admin SDK)가 Firebase Auth 계정을 만들고 users/{uid}를 승인 대기
-    (role=None, active=False)로 저장한 뒤 uid 반환 (§4 v2.6).
-
-    이메일 형식·비밀번호 8자 이상·이름 필수, 이미 있는 이메일 → ValidationError.
-    승인 대기 계정으로 로그인하면 login()이 PENDING_APPROVAL 안내와 함께 PermissionDeniedError.
-    비밀번호는 저장·로그하지 않는다 (Firebase Auth에만 전달).
-    """
-    from src.config import is_dev_mode
-
-    email = email.strip().lower() if isinstance(email, str) else ""
-    name = display_name.strip() if isinstance(display_name, str) else ""
-    if not _EMAIL_PATTERN.match(email):
-        raise ValidationError("이메일 형식을 확인해 주세요. 예: name@hospital.test")
-    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
-        raise ValidationError(f"비밀번호는 {MIN_PASSWORD_LENGTH}자 이상이어야 합니다.")
-    if not name or len(name) > MAX_NAME_LENGTH:
-        raise ValidationError(f"이름을 1~{MAX_NAME_LENGTH}자로 입력해 주세요.")
-    if is_dev_mode():
-        raise ValidationError("개발 모드에서는 가입 신청을 할 수 없습니다. 실제 Firebase(배포 모드)에서 확인해 주세요.")
-
+    firebase_client.get_db()
     try:
-        uid = _create_auth_user(email, password, name)
-    except ValidationError:
-        raise
-    except Exception as err:
-        logger.error("가입 계정 생성 실패: %s", type(err).__name__)
-        raise StorageError("지금은 가입 신청을 처리할 수 없습니다. 잠시 후 다시 시도해 주세요.") from None
-
-    from google.cloud.firestore import SERVER_TIMESTAMP
-
-    try:
-        firebase_client.get_db().collection("users").document(uid).set({
-            "display_name": name,
-            "email": email,
-            "role": None,      # 관리자가 승인할 때 정한다
-            "active": False,   # 승인 전에는 로그인할 수 없다
-            "created_at": SERVER_TIMESTAMP,
-        })
-    except Exception as err:
-        logger.error("가입 기록 저장 실패: %s", type(err).__name__)
-        try:
-            _delete_auth_user(uid)
-        except Exception as cleanup_err:
-            logger.error("가입 계정 정리 실패(uid=%s): %s", uid, type(cleanup_err).__name__)
-        raise StorageError("가입 신청을 저장하지 못했습니다. 다시 시도해 주세요.") from None
-    return uid
+        firebase_auth.delete_user(uid)
+    except firebase_auth.UserNotFoundError:
+        pass
 
 
-# ---------------------------------------------------------------------------
-# 사용자 관리 — admin 전용 (v2.6, 이슈 #38)
-# ---------------------------------------------------------------------------
+def _update_auth_password(uid: str, new_password: str) -> None:
+    """Firebase Auth 계정의 비밀번호를 바꾼다 (테스트에서 바꿔 끼운다)."""
+    from firebase_admin import auth as firebase_auth
 
-DEV_MODE_USERS = "개발 모드에는 실제 사용자 계정이 없어 사용자 관리를 할 수 없습니다. 배포 모드에서 확인해 주세요."
+    firebase_client.get_db()
+    firebase_auth.update_user(uid, password=new_password)
 
 
 def _require_admin(actor_uid: str) -> None:
@@ -267,16 +234,120 @@ def _require_admin(actor_uid: str) -> None:
     if is_dev_mode():
         raise ValidationError(DEV_MODE_USERS)
     if get_user_role(actor_uid) != "admin":
-        raise PermissionDeniedError("사용자 관리는 관리자만 할 수 있습니다.")
+        raise PermissionDeniedError("계정 관리는 관리자만 할 수 있습니다.")
 
 
-def _is_pending(doc: dict) -> bool:
-    return doc.get("role") is None and doc.get("active") is not True
+def _check_new_password(password) -> None:
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+        raise ValidationError(f"비밀번호는 {MIN_PASSWORD_LENGTH}자 이상이어야 합니다.")
+
+
+def create_user(email: str, display_name: str, role: str, temp_password: str, *, actor_uid: str) -> str:
+    """admin만. Firebase Auth 계정 + users/{uid}(role, active=True, must_change_password=True) 생성, uid 반환 (§4 v2.8).
+
+    이메일 형식·이름 1~40자·모르는 역할·임시 비밀번호 8자 미만·이미 있는 이메일 → ValidationError.
+    비밀번호는 저장·로그하지 않는다 (Firebase Auth에만 전달). 기록 저장이 실패하면 만든 Auth 계정을 지운다.
+    """
+    _require_admin(actor_uid)
+    email = email.strip().lower() if isinstance(email, str) else ""
+    name = display_name.strip() if isinstance(display_name, str) else ""
+    if not _EMAIL_PATTERN.match(email):
+        raise ValidationError("이메일 형식을 확인해 주세요. 예: name@hospital.test")
+    if not name or len(name) > MAX_NAME_LENGTH:
+        raise ValidationError(f"이름을 1~{MAX_NAME_LENGTH}자로 입력해 주세요.")
+    if role not in ROLES:
+        raise ValidationError("역할을 골라 주세요 (접수 담당·검토 담당·관리자).")
+    _check_new_password(temp_password)
+
+    try:
+        uid = _create_auth_user(email, temp_password, name)
+    except ValidationError:
+        raise
+    except Exception as err:
+        logger.error("계정 생성 실패: %s", type(err).__name__)
+        raise StorageError("지금은 계정을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.") from None
+
+    from google.cloud.firestore import SERVER_TIMESTAMP
+
+    try:
+        firebase_client.get_db().collection("users").document(uid).set({
+            "display_name": name,
+            "email": email,
+            "role": role,
+            "active": True,
+            "must_change_password": True,   # 첫 로그인 때 본인이 바꾼다
+            "created_by": actor_uid,
+            "created_at": SERVER_TIMESTAMP,
+        })
+    except Exception as err:
+        logger.error("계정 기록 저장 실패: %s", type(err).__name__)
+        try:
+            _delete_auth_user(uid)
+        except Exception as cleanup_err:
+            logger.error("계정 정리 실패(uid=%s): %s", uid, type(cleanup_err).__name__)
+        raise StorageError("계정 기록을 저장하지 못했습니다. 다시 시도해 주세요.") from None
+    return uid
+
+
+def delete_user(uid: str, *, actor_uid: str) -> None:
+    """admin만. Firebase Auth 계정과 users/{uid}를 지운다 (§4 v2.8).
+
+    자기 자신 → ValidationError, 없는 uid → NotFoundError. 로그인 계정을 먼저 지워, 중간에 실패해도
+    지운 사람이 다시 로그인할 수 없게 한다. 그 사람이 남긴 케이스·이력의 uid는 그대로 둔다.
+    """
+    _require_admin(actor_uid)
+    if uid == actor_uid:
+        raise ValidationError("자기 자신은 삭제할 수 없습니다. 다른 관리자에게 요청하세요.")
+    if not isinstance(uid, str) or not uid.strip():
+        raise NotFoundError("사용자를 찾을 수 없습니다.")
+    try:
+        ref = firebase_client.get_db().collection("users").document(uid)
+        if not ref.get().exists:
+            raise NotFoundError("사용자를 찾을 수 없습니다.")
+        _delete_auth_user(uid)
+        ref.delete()
+    except NotFoundError:
+        raise
+    except Exception as err:
+        logger.error("계정 삭제 실패(uid=%s): %s", uid, type(err).__name__)
+        raise StorageError("계정을 지우지 못했습니다. 잠시 후 다시 시도해 주세요.") from None
+
+
+def change_password(uid: str, current_password: str, new_password: str) -> None:
+    """본인 비밀번호 변경 (§4 v2.8). 화면이 로그인한 uid를 넘긴다.
+
+    현재 비밀번호를 Firebase로 다시 확인한 뒤 바꾸고 must_change_password=False로 저장한다.
+    현재 비밀번호 틀림 → PermissionDeniedError, 새 비밀번호 8자 미만·현재와 같음 → ValidationError.
+    """
+    from src.config import is_dev_mode
+
+    if is_dev_mode():
+        raise ValidationError(DEV_MODE_USERS)
+    user = _load_user(uid)  # 비활성·없는 계정이면 여기서 거절
+    _check_new_password(new_password)
+    if new_password == current_password:
+        raise ValidationError("새 비밀번호가 지금 비밀번호와 같습니다. 다른 비밀번호를 입력해 주세요.")
+    if not isinstance(current_password, str) or not current_password:
+        raise PermissionDeniedError("현재 비밀번호가 올바르지 않습니다.")
+    response = _sign_in(str(user.get("email") or ""), current_password)
+    if response.status_code != 200:
+        logger.warning("비밀번호 변경 거절: HTTP %s %s", response.status_code, _firebase_error_code(response))
+        raise PermissionDeniedError("현재 비밀번호가 올바르지 않습니다.")
+
+    from google.cloud.firestore import SERVER_TIMESTAMP
+
+    try:
+        _update_auth_password(uid, new_password)
+        firebase_client.get_db().collection("users").document(uid).update(
+            {"must_change_password": False, "updated_at": SERVER_TIMESTAMP})
+    except Exception as err:
+        logger.error("비밀번호 변경 실패(uid=%s): %s", uid, type(err).__name__)
+        raise StorageError("비밀번호를 바꾸지 못했습니다. 잠시 후 다시 시도해 주세요.") from None
 
 
 def list_users(*, actor_uid: str) -> list[dict]:
-    """admin만. [{'uid','email','display_name','role','active','created_at'}] — 승인 대기가 먼저,
-    그다음 이름순 (§4 v2.6). admin이 아니면 PermissionDeniedError, 읽기 실패 StorageError."""
+    """admin만. [{'uid','email','display_name','role','active','must_change_password','created_at'}] — 이름순
+    (§4 v2.8). admin이 아니면 PermissionDeniedError, 읽기 실패 StorageError."""
     _require_admin(actor_uid)
     try:
         snaps = list(firebase_client.get_db().collection("users").stream())
@@ -292,24 +363,23 @@ def list_users(*, actor_uid: str) -> list[dict]:
             "display_name": str(doc.get("display_name") or ""),
             "role": doc.get("role") if doc.get("role") in ROLES else None,
             "active": doc.get("active") is True,
+            "must_change_password": doc.get("must_change_password") is True,
             "created_at": doc.get("created_at"),
         })
-    return sorted(users, key=lambda u: (not _is_pending(u), u["display_name"], u["uid"]))
+    return sorted(users, key=lambda u: (u["display_name"], u["uid"]))
 
 
-def set_user_access(uid: str, role: str | None, active: bool, *, actor_uid: str) -> None:
-    """admin만 역할 지정·승인·비활성화 (§4 v2.6). role은 'registrar'/'reviewer'/'admin' 또는 None.
+def set_user_access(uid: str, role: str, active: bool, *, actor_uid: str) -> None:
+    """admin만 역할 변경·비활성화·다시 사용 (§4 v2.8). role은 'registrar'/'reviewer'/'admin'.
 
-    active=True인데 role이 None, 모르는 역할, 관리자가 자기 자신을 비활성화하거나 admin 역할을 빼는 것
-    → ValidationError. 없는 uid → NotFoundError. 비활성화된 계정은 로그인할 때 _load_user가 거절한다.
+    모르는 역할, 관리자가 자기 자신을 비활성화하거나 admin 역할을 빼는 것 → ValidationError.
+    없는 uid → NotFoundError. 비활성화된 계정은 로그인할 때 _load_user가 거절한다.
     """
     _require_admin(actor_uid)
-    if role is not None and role not in ROLES:
+    if role not in ROLES:
         raise ValidationError("알 수 없는 역할입니다. 접수 담당·검토 담당·관리자 중에서 골라 주세요.")
     if not isinstance(active, bool):
         raise ValidationError("사용 여부 값이 올바르지 않습니다.")
-    if active and role is None:
-        raise ValidationError("승인하려면 역할을 먼저 골라 주세요.")
     if uid == actor_uid and (not active or role != "admin"):
         raise ValidationError("자기 자신의 관리자 권한을 빼거나 비활성화할 수 없습니다. 다른 관리자에게 요청하세요.")
     if not isinstance(uid, str) or not uid.strip():

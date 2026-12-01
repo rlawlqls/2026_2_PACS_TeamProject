@@ -59,6 +59,9 @@ class FakeDocument:
             raise KeyError(f"{self._collection}/{self.id} 문서가 없습니다")
         self._docs()[self.id].update(copy.deepcopy(dict(data)))
 
+    def delete(self):
+        self._docs().pop(self.id, None)
+
 
 class FakeQuery:
     def __init__(self, db, collection, filters=()):
