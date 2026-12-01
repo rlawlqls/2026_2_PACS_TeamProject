@@ -1,9 +1,9 @@
-"""사용자 관리 화면 (A 소유, TEAM_CONTRACT §7 v2.6·v2.7). 외부에는 render()만 내보낸다.
+"""사용자 관리 화면 (A 소유, TEAM_CONTRACT §7 v2.8). 외부에는 render()만 내보낸다.
 
 관리자만 케이스 목록의 [사용자 관리] 버튼으로 들어온다 (nav_screen="users").
-  - 승인 대기: 가입 신청한 직원에게 역할을 골라 [승인]
-  - 사용자: 역할 바꾸기 [저장] · [비활성화] · [다시 사용]
-권한은 auth.list_users·set_user_access가 서버에서 다시 검사한다 (버튼 숨김만 믿지 않음, §6.1).
+  - [계정 만들기]: 이메일·이름·역할·임시 비밀번호 → create_user (직원은 첫 로그인 때 비밀번호를 바꾼다)
+  - 사용자: 역할 바꾸기 [역할 저장] · [비활성화]/[다시 사용] · [삭제](한 번 더 확인)
+권한은 auth의 함수들이 서버에서 다시 검사한다 (버튼 숨김만 믿지 않음, §6.1).
 이 화면 전용 session_state 키는 admin_users_ 접두사를 쓴다.
 """
 
@@ -18,18 +18,17 @@ from src.ui import style
 PICK = "역할 선택"
 ROLE_OPTIONS = {"접수 담당": "registrar", "검토 담당": "reviewer", "관리자": "admin"}  # 화면 문구 → 저장값
 ROLE_LABELS = {role: label for label, role in ROLE_OPTIONS.items()}
-ROW_WIDTHS = [2.2, 1.4, 1, 1]
+ROW_WIDTHS = [2.4, 1.3, 1, 1, 0.8]
 
 
 def _back() -> None:
     st.session_state["nav_screen"] = "list"
 
 
-def _apply(uid: str, role_key: str, active: bool, actor_uid: str, done: str) -> None:
-    """버튼 콜백: 고른 역할로 set_user_access를 부르고 결과를 안내한다 (화면을 그리기 전에 실행됨)."""
-    role = ROLE_OPTIONS.get(st.session_state.get(role_key))
+def _run(action, done: str) -> None:
+    """버튼 콜백에서 auth 함수를 실행하고 결과를 안내한다 (콜백은 화면을 그리기 전에 실행됨)."""
     try:
-        auth.set_user_access(uid, role, active, actor_uid=actor_uid)
+        action()
     except AppError as err:
         st.session_state["admin_users_flash"] = ("error", str(err) or "요청을 처리할 수 없습니다.")
         return
@@ -39,62 +38,102 @@ def _apply(uid: str, role_key: str, active: bool, actor_uid: str, done: str) -> 
     st.session_state["admin_users_flash"] = ("success", done)
 
 
-def _who(user: dict) -> str:
-    created = user.get("created_at")
-    when = f' · 신청 {created.strftime("%Y-%m-%d")}' if hasattr(created, "strftime") else ""
-    return (f'<div class="pacs-row-cell"><b>{html.escape(user["display_name"] or "(이름 없음)")}</b><br>'
-            f'<span class="pacs-caption">{html.escape(user["email"])}{when}</span></div>')
+def _set_access(uid: str, role_key: str, active: bool, actor_uid: str, done: str) -> None:
+    role = ROLE_OPTIONS.get(st.session_state.get(role_key))
+    _run(lambda: auth.set_user_access(uid, role, active, actor_uid=actor_uid), done)
 
 
-def _pending_rows(pending: list[dict], actor_uid: str) -> None:
-    st.markdown(f"**승인 대기 {len(pending)}명**")
-    if not pending:
-        st.caption("가입 신청을 기다리는 사람이 없어요.")
-        return
-    for user in pending:
-        uid = user["uid"]
-        who, pick, approve, _ = st.columns(ROW_WIDTHS)
-        who.markdown(_who(user), unsafe_allow_html=True)
-        role_key = f"admin_users_role_{uid}"
-        pick.selectbox("역할", [PICK, *ROLE_OPTIONS], key=role_key, label_visibility="collapsed")
-        approve.button("승인", type="primary", key=f"admin_users_approve_{uid}", use_container_width=True,
-                       on_click=_apply, args=(uid, role_key, True, actor_uid,
-                                              f"{user['display_name']} 님을 승인했어요. 이제 로그인할 수 있어요."))
+def _ask_delete(uid: str) -> None:
+    st.session_state["admin_users_confirm_delete"] = uid
+
+
+def _cancel_delete() -> None:
+    st.session_state.pop("admin_users_confirm_delete", None)
+
+
+def _delete(uid: str, name: str, actor_uid: str) -> None:
+    st.session_state.pop("admin_users_confirm_delete", None)
+    _run(lambda: auth.delete_user(uid, actor_uid=actor_uid), f"{name} 님의 계정을 삭제했어요.")
+
+
+def _create_form(actor_uid: str) -> None:
+    """[계정 만들기] 폼. 임시 비밀번호는 session_state에 키로 남기지 않는다 (clear_on_submit)."""
+    with st.expander("＋ 계정 만들기", expanded=False):
+        with st.form("admin_users_create_form", clear_on_submit=True):
+            left, right = st.columns(2)
+            email = left.text_input("이메일", placeholder="name@hospital.test")
+            name = right.text_input("이름", max_chars=auth.MAX_NAME_LENGTH)
+            role_label = left.selectbox("역할", [PICK, *ROLE_OPTIONS])
+            temp = right.text_input(f"임시 비밀번호 ({auth.MIN_PASSWORD_LENGTH}자 이상)", type="password")
+            submitted = st.form_submit_button("계정 만들기", type="primary", use_container_width=True)
+        st.caption("임시 비밀번호는 직원에게 직접 알려 주세요. 직원은 처음 로그인할 때 자기 비밀번호로 바꿉니다. "
+                   "눈 아이콘으로 입력한 글자를 확인할 수 있어요.")
+    if submitted:
+        try:
+            auth.create_user(email, name, ROLE_OPTIONS.get(role_label), temp, actor_uid=actor_uid)
+        except Exception as err:
+            style.show_app_error(err)
+            return
+        st.success(f"{name.strip()} 님의 계정을 만들었어요. 임시 비밀번호를 알려 주면 로그인할 수 있어요.")
+
+
+def _who(user: dict, actor_uid: str) -> str:
+    me = " (나)" if user["uid"] == actor_uid else ""
+    if not user["active"]:
+        state = "비활성"
+    elif user["must_change_password"]:
+        state = "임시 비밀번호 (첫 로그인 전)"
+    else:
+        state = "사용 중"
+    return (f'<div class="pacs-row-cell"><b>{html.escape(user["display_name"] or "(이름 없음)")}{me}</b> · {state}<br>'
+            f'<span class="pacs-caption">{html.escape(user["email"])}</span></div>')
 
 
 def _user_rows(users: list[dict], actor_uid: str) -> None:
     st.markdown(f"**사용자 {len(users)}명**")
+    confirm_uid = st.session_state.get("admin_users_confirm_delete")
     for user in users:
-        uid = user["uid"]
-        who, pick, save, toggle = st.columns(ROW_WIDTHS)
-        state = "사용 중" if user["active"] else "비활성"
-        me = " (나)" if uid == actor_uid else ""
-        who.markdown(_who(user).replace("</b>", f"{me}</b> · {state}", 1), unsafe_allow_html=True)
+        uid, name = user["uid"], user["display_name"]
+        who, pick, save, toggle, delete = st.columns(ROW_WIDTHS)
+        who.markdown(_who(user, actor_uid), unsafe_allow_html=True)
         role_key = f"admin_users_role_{uid}"
         labels = list(ROLE_OPTIONS) if user["role"] else [PICK, *ROLE_OPTIONS]
         current = ROLE_LABELS.get(user["role"], PICK)
         pick.selectbox("역할", labels, index=labels.index(current), key=role_key, label_visibility="collapsed")
         save.button("역할 저장", key=f"admin_users_save_{uid}", use_container_width=True,
-                    on_click=_apply, args=(uid, role_key, user["active"], actor_uid, "역할을 바꿨어요."))
+                    on_click=_set_access, args=(uid, role_key, user["active"], actor_uid, "역할을 바꿨어요."))
+        if uid == actor_uid:
+            continue  # 자기 자신은 비활성화·삭제할 수 없다 (서버도 막는다)
         if user["active"]:
             toggle.button("비활성화", key=f"admin_users_off_{uid}", use_container_width=True,
-                          on_click=_apply, args=(uid, role_key, False, actor_uid,
-                                                 f"{user['display_name']} 님은 이제 로그인할 수 없어요."))
+                          on_click=_set_access, args=(uid, role_key, False, actor_uid,
+                                                      f"{name} 님은 이제 로그인할 수 없어요."))
         else:
             toggle.button("다시 사용", key=f"admin_users_on_{uid}", use_container_width=True,
-                          on_click=_apply, args=(uid, role_key, True, actor_uid,
-                                                 f"{user['display_name']} 님이 다시 로그인할 수 있어요."))
+                          on_click=_set_access, args=(uid, role_key, True, actor_uid,
+                                                      f"{name} 님이 다시 로그인할 수 있어요."))
+        delete.button("삭제", key=f"admin_users_delete_{uid}", use_container_width=True,
+                      on_click=_ask_delete, args=(uid,))
+        if confirm_uid == uid:
+            st.warning(f"{name} 님의 계정을 삭제할까요? 되돌릴 수 없어요. 이 사람이 남긴 케이스·이력은 그대로 남고 "
+                       "'(삭제된 사용자)'로 보여요. 퇴사자처럼 기록을 남겨야 하면 [비활성화]를 쓰세요.")
+            yes, no, _ = st.columns([1, 1, 3])
+            yes.button("정말 삭제", type="primary", key=f"admin_users_delete_yes_{uid}", use_container_width=True,
+                       on_click=_delete, args=(uid, name, actor_uid))
+            no.button("취소", key="admin_users_delete_no", use_container_width=True, on_click=_cancel_delete)
 
 
 def render() -> None:
     user = st.session_state.get("auth_user", {})
     actor_uid = user.get("uid", "")
     st.button("← 목록", key="admin_users_back", on_click=_back)
-    style.page_header("사용자 관리", "가입 신청을 승인하고 직원의 역할과 사용 여부를 관리합니다. 관리자만 볼 수 있어요.")
+    style.page_header("사용자 관리", "직원 계정을 만들고 역할과 사용 여부를 관리합니다. 관리자만 볼 수 있어요.")
 
     flash = st.session_state.pop("admin_users_flash", None)
     if flash:
         (st.success if flash[0] == "success" else st.error)(flash[1])
+
+    _create_form(actor_uid)
 
     try:
         users = auth.list_users(actor_uid=actor_uid)  # admin이 아니면 여기서 거절된다
@@ -102,10 +141,6 @@ def render() -> None:
         style.show_app_error(err)
         return
 
-    pending = [u for u in users if u["role"] is None and not u["active"]]
-    others = [u for u in users if u not in pending]
     with style.card():
-        _pending_rows(pending, actor_uid)
-    with style.card():
-        _user_rows(others, actor_uid)
-    st.caption("비활성화한 계정은 로그인할 수 없고, 검토자 배정 목록에서도 빠집니다. 자기 자신은 비활성화할 수 없어요.")
+        _user_rows(users, actor_uid)
+    st.caption("비활성화한 계정은 로그인할 수 없고 검토자 배정 목록에서도 빠집니다. 자기 자신은 비활성화·삭제할 수 없어요.")
