@@ -1,9 +1,10 @@
-# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.6
+# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.7
 
 > **목적:** A·B·C·D가 다른 파일에서 동시에 개발해도, 마지막에 `app.py`에서 곧바로 연결되도록 **함수 계약(API), 데이터 구조, 화면·권한·업무 상태, 저장, 검증, Git 규칙**을 고정한다.  
 > **적용 대상:** 초급프로젝트 PBL 교육용 웹 PACS / 팀 4명 / Python + Streamlit + Firebase Authentication + Cloud Firestore + JCloud  
-> **문서 상태:** **v2.6 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
+> **문서 상태:** **v2.7 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
 > **Git 규칙:** 브랜치·커밋·이슈·PR·리뷰 규칙은 [`docs/GIT_RULES.md`](GIT_RULES.md)가 최상위 규칙이다. 이 문서와 다르면 GIT_RULES를 따른다.  
+> **v2.7 변경 요약:** 2차 회의(11/29) 결정과 새 화면 흐름(#74) 반영. (1) **화면 흐름** — 탭 나열 대신 케이스 목록 → 케이스 화면 → 작업 화면(뷰어·자동 점검·검토 탭). A 화면 파일 `ui/case_view.py`·`ui/case_work.py` 추가 (§1, §2, §7). (2) **등록 담당자 범위** — 본인 등록 건의 작업 화면에서 **영상 뷰어 탭만** 보인다 (§6.1, §7). (3) **중복 등록 방지** — 같은 파일(SHA-256)이 이미 등록돼 있으면 `save_case`가 `ValidationError`, `images.file_hash` 추가 (§4, §5). (4) **케이스 삭제** — A 함수 `delete_case` 추가, **접수(`registered`) 상태만** 등록자 본인·admin이 삭제 (§4, §5, §6.1). **B·C·D 함수 시그니처와 탭 코드는 바뀌지 않는다** — 접수 상태에는 D의 이력·메모·리포트가 없으므로 삭제가 D 데이터를 지우지 않는다.  
 > **v2.6 변경 요약:** **가입 신청 → 관리자 승인** 추가 (이슈 #38, A·B·D 동의). 직원이 로그인 화면에서 가입을 신청하면 승인 대기(`role` 없음·`active` false) 계정이 생기고, 관리자가 새 **사용자 관리** 탭에서 역할을 정해 승인한다. A 함수 `request_signup`·`list_users`·`set_user_access` 추가 (§4), `users`에 `email` 필드·승인 대기 상태 (§5), 권한표 (§6.1), 화면표·세션 키 (§7), 파일 (§2), 계정 생성 방법 (§10.2). **기존 함수 시그니처와 B·C·D 코드는 바뀌지 않는다** — 승인 대기 계정은 `get_user_role`이 지금처럼 거절한다.  
 > **v2.5 변경 요약:** Git 협업 규칙만 바뀜 (11/27 회의 결정, 함수·데이터 계약은 그대로). (1) 코드 PR은 그대로 **1명 이상 Approve** 후 머지 (과제 안내문). (2) **머지 직전 확인 의무화** — 머지 직전에 최신 main을 합치고 `pytest` 통과를 PR 댓글로 남긴다. (3) 열린 PR은 **팀 전체 3개까지**, 브랜치 작업은 PR 수와 상관없이 계속한다 ("열린 PR이 있으면 작업 중지" 규칙 대체). (4) 계약·규칙 변경 PR도 **1명 이상 Approve**로 머지 (영향받는 팀원 전원 리뷰 요청·채팅 알림). 상세는 `docs/GIT_RULES.md` §5 (§15 리뷰).  
 > **v2.4 변경 요약:** `check_quality`의 선명도(Laplacian 분산)를 **긴 변 512px로 축소한 뒤** 잰다 (512px 이하는 그대로, 확대 안 함). 원본 해상도에서는 필름 잡음 때문에 흐린 영상도 선명하게 나와 흐림을 구분하지 못했다 (§4, 이슈 #28). 반환 예시를 `demo-v2`·`checker_version 1.1.0`으로 맞추고 DICOM 입력의 밝기·대비 점검 한계를 적었다. **함수 이름·인자·반환 형식은 바뀌지 않았다 — A·B·D의 호출 코드는 영향이 없다.**  
@@ -44,8 +45,8 @@
 ```text
 [Streamlit 브라우저]
    ├─ Firebase 로그인/로그아웃 (Auth)
-   └─ app.py  ← A: 탭 구조 + 공통 테마(ui/style.py); 각 탭은 ui/*.py의 render()를 호출
-       ├─ A: ui/login.py, ui/case_list.py, ui/register.py
+   └─ app.py  ← A: 화면 이동(목록 → 케이스 → 작업) + 공통 테마(ui/style.py); 작업 화면의 탭은 ui/*.py의 render()를 호출
+       ├─ A: ui/login.py, ui/case_list.py, ui/case_view.py, ui/case_work.py, ui/register.py, ui/admin_users.py
        │    services/cases.py, services/storage.py, services/auth.py
        │    ├─ 영상 저장소(storage.py): 이미지 바이너리 원본/결과 (로컬 폴더 또는 Firebase Storage)
        │    └─ Cloud Firestore: 메타데이터/업무/처리 기록
@@ -124,6 +125,8 @@
 │       ├── login.py            # A: 로그인 화면 (가입 신청 포함)
 │       ├── admin_users.py      # A: 사용자 관리 탭 (admin 전용, 가입 승인·역할·비활성화)
 │       ├── case_list.py        # A: 케이스 목록 화면
+│       ├── case_view.py        # A: 케이스 화면 (진행 단계·배정·검토 시작·삭제)
+│       ├── case_work.py        # A: 작업 화면 머리 부분 (아래에 B·C·D 탭이 붙음)
 │       ├── register.py         # A: 영상 등록 화면 (등록 → 자동 점검 호출 흐름)
 │       ├── viewer.py           # B: 뷰어·ROI 탭 (처리 알고리즘 3종 호출 포함)
 │       ├── quality_panel.py    # C: 자동 점검 결과 탭
@@ -266,9 +269,20 @@ def save_case(metadata: dict, image_bytes: bytes) -> tuple[str, str]:
     """원본을 영상 저장소(storage.py)에 보존하고 Firestore 케이스·영상 생성.
     반환: (case_id, image_id); 실패 시 AppError 계열 예외.
     권한: registrar 또는 admin.
+    중복 등록 방지: image_bytes의 SHA-256을 images.file_hash로 저장하고, 같은 값의 원본(kind=original)이
+      이미 있으면 업로드 전에 ValidationError("이미 등록된 영상입니다 ..."). 누가 올렸든 막되,
+      다른 사람 케이스 정보(케이스 이름 등)는 메시지에 넣지 않는다. 삭제된 케이스의 영상은 다시 등록할 수 있다.
     Storage 업로드 성공 후 Firestore 기록 실패 시:
       - Storage 파일 삭제 시도 후 StorageError 발생
       - 삭제 실패 시 고아 파일 경로를 로그에 기록하고 StorageError 발생
+    """
+
+def delete_case(case_id: str, *, actor_uid: str) -> None:
+    """접수(registered) 상태 케이스를 하드 삭제한다 (v2.7).
+    권한: 등록자 본인(registrar) 또는 admin. 그 외 PermissionDeniedError, 없는 케이스 NotFoundError,
+    registered가 아니면(배정된 뒤) StateConflictError, 저장소 오류 StorageError.
+    지우는 것: cases 문서, 그 케이스의 images·quality_checks·processing_runs 문서, 원본·표시용·처리 결과 파일.
+    Firestore 문서를 먼저 지우고 파일은 그다음에 지운다. 파일 삭제가 실패하면 고아 파일 정책(아래)을 따른다.
     """
 
 def load_case(case_id: str, *, actor_uid: str) -> dict:
@@ -517,7 +531,7 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 |---|---|---|
 | `users/{uid}` | `display_name`, `email`, `role` (`registrar`/`reviewer`/`admin`, 승인 대기 중에는 `null`), `active`, `created_at` | A (가입 신청·승인으로 생성·변경) |
 | `cases/{case_id}` | `schema_version`, `case_label`, `exam_type`, `description`, `status`, `assigned_reviewer_uid`, `registered_by`, `created_at`, `updated_at`, `latest_check_id`, `latest_quality_status` | A 작성, D 상태 변경 |
-| `images/{image_id}` | `case_id`, `kind` (`original`/`processed`), `parent_image_id`, `storage_path`, `display_path`, `source_format` (`dicom`/`png`), `dicom` (modality·body_part·manufacturer·rows·cols·bits_stored), `mime_type`, `width`, `height`, `byte_size`, `uploaded_by`, `created_at` | A |
+| `images/{image_id}` | `case_id`, `kind` (`original`/`processed`), `parent_image_id`, `storage_path`, `display_path`, `source_format` (`dicom`/`png`), `dicom` (modality·body_part·manufacturer·rows·cols·bits_stored), `mime_type`, `width`, `height`, `byte_size`, `file_hash` (원본 파일 SHA-256 16진수, 중복 등록 확인용 — v2.7, 이전 문서에는 없을 수 있음), `uploaded_by`, `created_at` | A |
 | `processing_runs/{run_id}` | `case_id`, `source_image_id`, `result_image_id`, `algorithm`, `algorithm_version`, `params`, `roi`, `actor_uid`, `created_at` | A 저장, B/C/D 값 공급 |
 | `quality_checks/{check_id}` | `case_id`, `image_id`, `status`, `metrics`, `reasons`, `thresholds`, `checker_version`, `actor_uid`, `created_at` | C 계산, A 저장 |
 | `review_notes/{note_id}` | `case_id`, `image_id`, `run_id`, `content`, `author_uid`, `created_at` | D |
@@ -541,7 +555,7 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 ```
 
 - **`latest_quality_status`와 `status`는 서로 다른 값.** `status`는 *업무 진행 상황*, `latest_quality_status`는 *자동 화질 점검 결과*. 절대 혼용하지 않는다.
-- 컬렉션 간 참조는 문자열 ID. v1에서는 UI에서 하드 삭제 기능 제공하지 않음.
+- 컬렉션 간 참조는 문자열 ID. 하드 삭제는 **접수(`registered`) 상태 케이스만** `delete_case`로 한다 (v2.7). 배정된 뒤에는 이력·메모·리포트(D)가 생기므로 삭제하지 않는다.
 - Storage 경로는 `src/models.py`의 헬퍼로 만든다: 원본 `originals/{case_id}/{image_id}.dcm`, 표시용 `display/{case_id}/{image_id}.png`, 처리 결과 `processed/{case_id}/{run_id}.png`.
 - **표시용 이미지는 원본에서 다시 만들 수 있는 파생물이다.** 목록 화면과 자동 품질 점검이 이 파일을 기준으로 삼는다 (점검 판정이 보기 설정에 따라 흔들리지 않게 하기 위함). 원본 `.dcm`은 덮어쓰지 않는다.
 - **보안 주의:** Python Firebase Admin SDK는 Firestore Security Rules를 우회한다. Streamlit 서버 측 모든 읽기/쓰기 함수에서 확인된 로그인 사용자 UID와 DB 역할을 직접 검사해야 한다.
@@ -556,7 +570,9 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 |---|:---:|:---:|:---:|
 | 로그인 후 허용 목록 조회 | O | O | O |
 | 케이스/원본 등록 | O | X | O |
-| 영상 열람/처리·ROI | O (본인 등록 건) | O | O |
+| 케이스 삭제 (접수 상태만) | O (본인 등록 건) | X | O |
+| 영상 열람/처리·ROI (영상 뷰어 탭) | O (본인 등록 건) | O | O |
+| 자동 점검 탭·검토·이력 탭 열람 | X (등록 화면에서 점검 결과만 확인) | O | O |
 | 검토자 배정 | X | X | O |
 | 검토 시작·완료 | X | O | O |
 | 재검토 요청 | X | O | O |
@@ -591,8 +607,10 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 화면(탭) | UI 담당 | 함수 제공 | 호출 함수 | 반드시 보여줄 정보 |
 |---|---|---|---|---|
 | 로그인 | **A** (`ui/login.py`) | A | `auth` | 로그인/로그아웃, 역할, 권한 오류, **가입 신청**(승인 대기 안내) |
-| 사용자 관리 | **A** (`ui/admin_users.py`) | A | `list_users`, `set_user_access` | 승인 대기 목록, 역할 지정·승인·비활성화. **admin에게만 탭이 보인다** |
-| 케이스 목록 | **A** (`ui/case_list.py`) | A | `search_cases` | 케이스 ID, 검사 종류, 담당자, 업무 상태, 자동 점검 상태 (처리할 업무/완료된 업무를 구분하는 필터) |
+| 사용자 관리 | **A** (`ui/admin_users.py`) | A | `list_users`, `set_user_access` | 승인 대기 목록, 역할 지정·승인·비활성화. **admin에게만 목록 화면의 [사용자 관리] 버튼이 보인다** (`nav_screen="users"`) |
+| 케이스 목록 | **A** (`ui/case_list.py`) | A | `search_cases` | 케이스 ID, 검사 종류, 담당자, 업무 상태, 자동 점검 상태 (처리할 업무/재검토 요청/완료된 업무 구분, 고르는 필터), 줄마다 [열기] |
+| 케이스 화면 | **A** (`ui/case_view.py`) | A·D | `load_case`, `load_image`, `assign_case`, `transition_case`, `delete_case` | 진행 단계(접수→배정→검토 중→완료), 영상과 검사 정보, 역할별 작업(배정·검토 시작·재개·삭제), 작업 화면 열기 |
+| 작업 화면 | **A** (`ui/case_work.py`) + B·C·D 탭 | — | `load_case` | 케이스 머리 부분, 케이스 화면·목록으로 돌아가기, 아래에 영상 뷰어·자동 점검·검토 탭. **등록 담당자에게는 영상 뷰어 탭만** 보인다 (§6.1). 검토자는 [검토 시작] 뒤에 연다 |
 | 영상 등록 | **A** (`ui/register.py`) | A | `is_dicom` → `read_tags` → `save_case` → `load_image` → `check_quality` → `save_quality_check` | `.dcm` 태그에서 자동 입력된 값(사용자 수정 가능), 업로드 결과, 자동 점검 사유, 검사 실패 안내 |
 | 영상 뷰어 | **B** (`ui/viewer.py`) | B | `load_image`, `apply_clahe/gaussian/median`, `save_processing_run` | 원본/결과 나란히, 알고리즘 선택, 처리 설정, 확대·축소/이동/초기화 |
 | ROI 분석 | **B** (`ui/viewer.py`) | B | `get_roi_stats` | ROI 좌표·크기, 평균·분산·히스토그램 |
@@ -600,10 +618,11 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 검토·재검토 | **D** (`ui/workflow_panel.py`) | D | `assign_case`, `transition_case`, `add_review_note` | 상태 변경 버튼, 사유, 담당자·이력 |
 | 이력·리포트 | **D** (`ui/workflow_panel.py`) | D | `get_case_history`, `get_processing_runs` | 작성자, 설정, 실행/저장 시간, 결과 재열기 |
 
-> **UI 틀·공통 테마는 A, 각 탭 내부는 해당 탭 담당자.** 모든 화면은 `ui/style.py`의 공통 테마·헬퍼를 사용해 같은 디자인을 유지하고, `app.py` 탭 구조는 건드리지 않는다.  
+> **UI 틀·공통 테마는 A, 각 탭 내부는 해당 탭 담당자.** 모든 화면은 `ui/style.py`의 공통 테마·헬퍼를 사용해 같은 디자인을 유지하고, `app.py` 화면 이동 구조는 건드리지 않는다.  
+> **화면 이동 (v2.7):** `app.py`가 `st.session_state["nav_screen"]`(`list`/`case`/`work`/`register`/`users`)으로 화면을 바꾼다. 목록의 [열기]가 `selected_case_id`·`selected_image_id`를 정하므로, B·C·D 탭은 지금처럼 이 두 키만 읽으면 된다.  
 > 뷰어 탭(B)은 Gaussian(C)·Median(D) 함수도 호출하지만 탭 화면은 B가 소유한다. 해당 함수의 시그니처·동작 변경이 필요하면 담당자(C/D)에게 요청한다.
 
-- Streamlit `st.session_state` 키 접두사: `auth_*`, `selected_case_id`, `selected_image_id`, `viewer_*`, `roi_*`, `quality_*`, `workflow_*`, `admin_users_*`. **자기 탭 접두사 키만 쓰고**, 탭 사이 공유는 `selected_case_id`, `selected_image_id`로만 한다.
+- Streamlit `st.session_state` 키 접두사: `auth_*`, `nav_screen`, `selected_case_id`, `selected_image_id`, `case_list_*`, `case_view_*`, `case_work_*`, `register_*`, `viewer_*`, `roi_*`, `quality_*`, `workflow_*`, `admin_users_*`. **자기 탭 접두사 키만 쓰고**, 탭 사이 공유는 `selected_case_id`, `selected_image_id`로만 한다.
 - 처리 함수가 버튼 UI를 그리거나 Streamlit 상태를 직접 바꾸지 않도록 분리.
 - 영상 선택이 달라지면 이전 ROI·처리 결과·경고 표시 캐시를 초기화.
 - 뷰어의 확대·이동·ROI 선택 방식(예: `streamlit-drawable-canvas`, plotly, 좌표 입력 위젯)은 **B가 첫 이슈에서 Streamlit 1.32와의 호환을 확인해 정한다.** 새 라이브러리는 이슈에 결과를 기록하고 팀 합의 후 `requirements.txt`에 추가한다. 맞는 라이브러리가 없으면 좌표 입력 + 이미지 위 사각형 표시로 대체한다.
