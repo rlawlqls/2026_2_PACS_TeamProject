@@ -96,3 +96,75 @@ def test_unexpected_error_does_not_leak_details(prod, monkeypatch):
     assert "auth_user" not in at.session_state
     assert at.error and all("secret-detail" not in e.value for e in at.error)
 
+
+
+# --- 비밀번호 변경 (v2.8, #38·#78) ------------------------------------------------
+
+NEW_PW = "my-new-password"
+
+
+@pytest.fixture
+def pw_calls(prod, monkeypatch):
+    from src.ui import case_list
+
+    calls = []
+
+    def fake_change(uid, current, new):
+        if current != "temp-password":
+            raise PermissionDeniedError("현재 비밀번호가 올바르지 않습니다.")
+        calls.append((uid, new))
+
+    monkeypatch.setattr(auth, "change_password", fake_change)
+    monkeypatch.setattr(case_list, "search_cases", lambda **kwargs: [])  # 목록 화면이 Firebase에 가지 않게
+    return calls
+
+
+def _logged_in(user):
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["auth_user"] = dict(user)
+    return at.run()
+
+
+def _change(at, current, new, confirm):
+    for field, value in zip(at.text_input, (current, new, confirm)):
+        field.input(value)
+    next(b for b in at.button if b.label == "비밀번호 바꾸기").click()
+    return at.run()
+
+
+def test_first_login_with_temp_password_shows_only_password_screen(pw_calls):
+    at = _logged_in({**REVIEWER, "must_change_password": True})
+    assert not at.exception
+    assert any(e.value == "비밀번호 변경" for e in at.subheader)
+    assert not any(e.value == "케이스 목록" for e in at.subheader)  # 다른 화면은 안 보인다
+    assert not any(b.key in ("auth_password_back", "auth_password_open") for b in at.button)
+    assert any(b.label == "로그아웃" for b in at.button)  # 로그아웃은 할 수 있다
+
+    at = _change(at, "temp-password", NEW_PW, NEW_PW)
+    assert not at.exception
+    assert pw_calls == [("uid_rev", NEW_PW)]
+    assert at.session_state["auth_user"]["must_change_password"] is False
+    assert any(e.value == "케이스 목록" for e in at.subheader)  # 바꾸면 목록으로
+    assert any("비밀번호를 바꿨어요" in s.value for s in at.success)
+    assert all(NEW_PW not in str(v) and "temp-password" not in str(v)
+               for v in at.session_state.filtered_state.values())
+
+
+def test_password_change_from_header_and_back(pw_calls):
+    at = _logged_in(REVIEWER)
+    at.button(key="auth_password_open").click().run()
+    assert any(e.value == "비밀번호 변경" for e in at.subheader)
+    at.button(key="auth_password_back").click().run()
+    assert any(e.value == "케이스 목록" for e in at.subheader) and pw_calls == []
+
+
+def test_password_change_mismatch_and_wrong_current(pw_calls):
+    at = _logged_in({**REVIEWER, "must_change_password": True})
+    at = _change(at, "temp-password", NEW_PW, "different-pw")
+    assert pw_calls == [] and any("서로 다릅니다" in e.value for e in at.error)
+
+    at = _change(at, "wrong-temp", NEW_PW, NEW_PW)
+    assert not at.exception and pw_calls == []
+    assert any("현재 비밀번호가 올바르지 않습니다" in e.value for e in at.error)
+    assert at.session_state["auth_user"]["must_change_password"] is True  # 아직 다른 화면으로 못 간다
+    assert not any(e.value == "케이스 목록" for e in at.subheader)

@@ -27,9 +27,12 @@ if user is None:
 if dev_mode:
     style.app_header(user, dev_mode=True)
 else:
-    header_col, logout_col = st.columns([9, 1])
+    header_col, password_col, logout_col = st.columns([8, 1.3, 1])
     with header_col:
         style.app_header(user)
+    if not user.get("must_change_password"):
+        password_col.button("비밀번호 변경", key="auth_password_open", use_container_width=True,
+                            on_click=lambda: st.session_state.update(nav_screen="password"))
     with logout_col:
         # 로그아웃: 로그인 정보와 선택한 케이스·탭 입력값을 모두 비우고 로그인 화면으로 (§7).
         if st.button("로그아웃", key="auth_logout", use_container_width=True):
@@ -39,13 +42,23 @@ else:
 if dev_mode:
     style.dev_mode_banner()
 
+flash = st.session_state.pop("auth_flash", None)  # 비밀번호 변경 직후 안내
+if flash:
+    st.success(flash)
+
+# 관리자가 만든 임시 비밀번호로 처음 로그인하면 비밀번호부터 바꾼다 (§7 v2.8). 다른 화면은 보이지 않는다.
+if user.get("must_change_password") and not dev_mode:
+    login.render_password(forced=True)
+    st.stop()
+
 
 # ── 화면 흐름 (아림 HTML 설계) ────────────────────────────────────────────────
 # 케이스 목록 ─[열기]→ 케이스 화면(진행 단계·영상·작업) ─[검토 시작 / 작업 화면 열기]→ 작업 화면
 # 작업 화면 = 그 케이스의 영상 뷰어·ROI(B) · 자동 점검(C) · 검토·이력(D) 탭
 # [+ 케이스 등록] → 등록 화면 → [이 케이스 열기] → 케이스 화면
 # [사용자 관리] (관리자만) → 사용자 관리 화면 (가입 승인·역할·비활성화)
-# 화면 상태는 session_state["nav_screen"] ("list" | "case" | "work" | "register" | "users")에 둔다.
+# 화면 상태는 session_state["nav_screen"] ("list" | "case" | "work" | "register" | "users" | "password")에 둔다.
+# 헤더 [비밀번호 변경] → 비밀번호 변경 화면 (임시 비밀번호로 처음 로그인하면 이 화면만 보인다)
 
 WORK_TABS = [
     ("영상 뷰어·ROI", viewer.render),        # B
@@ -58,6 +71,8 @@ if screen == "register" and user.get("role") in ("registrar", "admin"):
     register.render()
 elif screen == "users" and user.get("role") == "admin":
     admin_users.render()
+elif screen == "password" and not dev_mode:
+    login.render_password(forced=False)
 elif screen == "case":
     case_view.render()
 elif screen == "work":

@@ -123,12 +123,12 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
              border-radius: 8px; font-size: 13px; border: 1px solid #BECBD7; background: #FFFFFF; color: var(--pacs-muted); }}
 .stApp ol.pacs-steps li.pacs-step.now {{ border-color: var(--pacs-blue); background: var(--pacs-blue-bg); color: var(--pacs-blue-dark); }}
 .stApp ol.pacs-steps li.pacs-step.done {{ border-color: var(--pacs-green); background: var(--pacs-green-bg); color: var(--pacs-green); }}
-/* 헤더 옆 로그아웃 버튼: 헤더와 세로 가운데를 맞추고 글자가 꺾이지 않게 한다 */
+/* 헤더 옆 비밀번호 변경·로그아웃 버튼: 헤더와 세로 가운데를 맞추고 글자가 꺾이지 않게 한다 */
 /* (헤더 높이 60px, 버튼 40px → 버튼을 10px 내린다) */
-[data-testid="stHorizontalBlock"]:has(.pacs-header) > [data-testid="column"]:last-child button {{
+[data-testid="stHorizontalBlock"]:has(.pacs-header) > [data-testid="column"]:not(:first-child) button {{
   margin-top: 10px;
 }}
-[data-testid="stHorizontalBlock"]:has(.pacs-header) > [data-testid="column"]:last-child button p {{
+[data-testid="stHorizontalBlock"]:has(.pacs-header) > [data-testid="column"]:not(:first-child) button p {{
   white-space: nowrap;
 }}
 
