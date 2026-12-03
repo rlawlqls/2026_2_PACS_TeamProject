@@ -148,6 +148,84 @@ def test_work_screen_home_button_goes_to_list(monkeypatch):
     assert any(e.value == "케이스 목록" for e in at.subheader)
 
 
+# --- 케이스 삭제 (계약 v2.7 §6.1, #83) ----------------------------------------------
+
+@pytest.mark.parametrize("role, uid, status, registered_by, expected", [
+    ("admin", "a", "registered", "r", True),
+    ("registrar", "r", "registered", "r", True),
+    ("registrar", "r", "registered", "other", False),   # 남의 등록 건
+    ("reviewer", "v", "registered", "r", False),
+    ("admin", "a", "assigned", "r", False),             # 배정 뒤에는 삭제 불가
+])
+def test_can_delete_by_role_and_status(role, uid, status, registered_by, expected):
+    assert case_view.can_delete(role, uid, _case(status=status, registered_by=registered_by)) is expected
+
+
+@pytest.fixture
+def dev_registered(monkeypatch, samples):
+    """개발 모드에서 등록 화면으로 올린 케이스 하나를 연 케이스 화면."""
+    import io
+
+    from PIL import Image
+
+    from src.config import DEV_USER
+    from src.services import cases
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setattr(cases, "_DEV_REGISTERED_CASES", [])
+    monkeypatch.setattr(cases, "_DEV_REGISTERED_IMAGES", {})
+    buf = io.BytesIO()
+    Image.fromarray(samples["normal"]).save(buf, format="PNG")
+    meta = {"case_label": "DEL-001", "exam_type": "X-ray", "description": "지울 케이스", "registered_by": DEV_USER["uid"]}
+    case_id, image_id = cases.save_case(meta, buf.getvalue())
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    at.button(key=f"case_list_open_{case_id}").click().run()
+    return at, case_id, cases
+
+
+def test_delete_asks_then_removes_case_and_returns_to_list(dev_registered):
+    at, case_id, cases = dev_registered
+    at.button(key="case_view_delete").click().run()
+    assert any("삭제할까요" in w.value for w in at.warning) and len(cases._DEV_REGISTERED_CASES) == 1
+
+    at.button(key="case_view_delete_no").click().run()  # 취소하면 그대로
+    assert not any("삭제할까요" in w.value for w in at.warning) and len(cases._DEV_REGISTERED_CASES) == 1
+
+    at.button(key="case_view_delete").click().run()
+    at.button(key="case_view_delete_yes").click().run()
+    assert not at.exception
+    assert cases._DEV_REGISTERED_CASES == []
+    assert at.session_state["nav_screen"] == "list" and "selected_case_id" not in at.session_state
+    assert any("DEL-001 케이스를 삭제했어요" in s.value for s in at.success)
+    assert not any(b.key == f"case_list_open_{case_id}" for b in at.button)  # 목록에서도 사라진다
+
+
+def test_delete_error_is_shown_and_case_kept(dev_registered, monkeypatch):
+    from src.errors import StateConflictError
+
+    at, case_id, cases = dev_registered
+
+    def refuse(case_id, *, actor_uid):
+        raise StateConflictError("배정된 뒤에는 케이스를 삭제할 수 없습니다.")
+
+    monkeypatch.setattr(case_view, "delete_case", refuse)
+    at.button(key="case_view_delete").click().run()
+    at.button(key="case_view_delete_yes").click().run()
+    assert not at.exception
+    assert any("삭제할 수 없습니다" in e.value for e in at.error)
+    assert len(cases._DEV_REGISTERED_CASES) == 1 and at.session_state["nav_screen"] == "case"
+
+
+def test_sample_case_has_no_delete_for_reviewer(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["auth_user"] = {"uid": "dev-rev", "role": "reviewer", "display_name": "검토", "id_token": ""}
+    at.session_state["selected_case_id"] = "case_dev_normal"
+    at.session_state["nav_screen"] = "case"
+    at.run()
+    assert not any(b.key == "case_view_delete" for b in at.button)
+
+
 # --- 등록 담당자는 영상 뷰어 탭만 (계약 v2.7 §6.1·§7, #80) ---------------------------
 
 REGISTRAR = {"uid": "dev-registrar", "role": "registrar", "display_name": "개발용 접수", "id_token": ""}

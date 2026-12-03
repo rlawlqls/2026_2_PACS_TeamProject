@@ -98,11 +98,14 @@ class FakeBatch:
     def update(self, ref, data):
         self._ops.append(("update", ref, data))
 
+    def delete(self, ref):
+        self._ops.append(("delete", ref, None))
+
     def commit(self):
         if self._db.fail_commit:
             raise RuntimeError("가짜 Firestore: 커밋 실패 (테스트용)")
         for op, ref, data in self._ops:  # 실제 batch처럼 전부 적용하거나 하나도 적용하지 않는다
-            getattr(ref, op)(data)
+            getattr(ref, op)() if op == "delete" else getattr(ref, op)(data)
 
 
 class FakeFirestore:

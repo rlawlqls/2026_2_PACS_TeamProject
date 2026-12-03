@@ -23,7 +23,7 @@ from PIL import Image, UnidentifiedImageError
 
 from src import dicom_io, models
 from src.config import DEV_USER, is_dev_mode
-from src.errors import AppError, NotFoundError, PermissionDeniedError, StorageError, ValidationError
+from src.errors import AppError, NotFoundError, PermissionDeniedError, StateConflictError, StorageError, ValidationError
 from src.services import auth, firebase_client, storage
 
 logger = logging.getLogger(__name__)
@@ -805,3 +805,91 @@ def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None
     except Exception as err:
         raise StorageError("점검 결과를 저장하지 못했습니다. 등록된 영상은 그대로 있습니다.") from err
     return check_id
+
+
+# ---------------------------------------------------------------------------
+# 케이스 삭제 (계약 v2.7 §4·§5·§6.1, 이슈 #83)
+# ---------------------------------------------------------------------------
+
+DELETE_ROLES = ("registrar", "admin")
+#: 케이스에 딸린 문서 (컬렉션). 모두 case_id 필드를 가진다 (§5). 접수 상태에는 D의 이력·메모·리포트가 없다.
+CASE_CHILD_COLLECTIONS = ("images", "quality_checks", "processing_runs")
+
+
+def _dev_delete_case(case_id: str, actor_uid: str) -> None:
+    """개발 모드: 등록 화면으로 올린 케이스만 메모리에서 지운다 (코드로 만든 샘플 케이스는 지울 수 없다)."""
+    if actor_uid != DEV_USER["uid"]:
+        raise PermissionDeniedError("케이스를 삭제할 권한이 없습니다.")
+    case = next((c for c in _DEV_REGISTERED_CASES if c["case_id"] == case_id), None)
+    if case is None:
+        if case_id.startswith(_DEV_PREFIX_CASE) and any(c["case_id"] == case_id for c in _dev_cases()):
+            raise ValidationError("개발 모드 샘플 케이스는 삭제할 수 없습니다. 등록 화면으로 올린 케이스만 지울 수 있어요.")
+        raise NotFoundError("케이스를 찾을 수 없습니다.")
+    if case.get("status") != "registered":
+        raise StateConflictError("배정된 뒤에는 케이스를 삭제할 수 없습니다. 접수 상태에서만 삭제할 수 있어요.")
+    image_id = case["image_id"]
+    _DEV_REGISTERED_CASES.remove(case)
+    _DEV_REGISTERED_IMAGES.pop(image_id, None)
+    _DEV_QUALITY.pop(image_id, None)
+    for run in [r for r in _DEV_RUNS if r["source_image_id"] == image_id]:
+        _DEV_RUNS.remove(run)
+        _DEV_REGISTERED_IMAGES.pop(run["result_image_id"], None)
+
+
+def delete_case(case_id: str, *, actor_uid: str) -> None:
+    """접수(registered) 상태 케이스를 하드 삭제한다 (§4 v2.7).
+
+    권한: 등록자 본인(registrar) 또는 admin. 그 외 PermissionDeniedError, 없는 케이스 NotFoundError,
+    registered가 아니면(배정된 뒤) StateConflictError, 저장소 오류 StorageError.
+    지우는 것: cases 문서, 그 케이스의 images·quality_checks·processing_runs 문서, 원본·표시용·처리 결과 파일.
+    Firestore 문서를 한 번에(batch) 먼저 지우고 파일은 그다음에 지운다. 파일 삭제가 실패하면 고아 로그에 남긴다.
+    한계: 상태 확인과 삭제 사이(아주 짧은 시간)에 관리자가 배정하면 그 배정과 함께 지워질 수 있다.
+    """
+    _check_actor_uid(actor_uid)
+    if not isinstance(case_id, str) or not case_id.strip():
+        raise NotFoundError("케이스를 찾을 수 없습니다.")
+    if is_dev_mode():
+        _dev_delete_case(case_id, actor_uid)
+        return
+
+    role = auth.get_user_role(actor_uid)  # 비로그인·비활성 계정은 여기서 PermissionDeniedError
+    if role not in DELETE_ROLES:
+        raise PermissionDeniedError("케이스 삭제는 등록한 접수 담당자나 관리자만 할 수 있습니다.")
+
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    try:
+        db = firebase_client.get_db()
+        case_ref = db.collection("cases").document(case_id)
+        snap = case_ref.get()
+        case = snap.to_dict() if snap.exists else None
+    except Exception as err:
+        raise StorageError("케이스를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.") from err
+    if case is None:
+        raise NotFoundError("케이스를 찾을 수 없습니다.")
+    if role == "registrar" and case.get("registered_by") != actor_uid:
+        raise PermissionDeniedError("본인이 등록한 케이스만 삭제할 수 있습니다.")
+    if case.get("status") != "registered":
+        raise StateConflictError("배정된 뒤에는 케이스를 삭제할 수 없습니다. 접수 상태에서만 삭제할 수 있어요.")
+
+    try:
+        children = []  # (참조, 문서)
+        for name in CASE_CHILD_COLLECTIONS:
+            query = db.collection(name).where(filter=FieldFilter("case_id", "==", case_id))
+            children += [(db.collection(name).document(s.id), s.to_dict() or {}) for s in query.stream()]
+        batch = db.batch()
+        for ref, _ in children:
+            batch.delete(ref)
+        batch.delete(case_ref)
+        batch.commit()
+    except Exception as err:
+        raise StorageError("케이스를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.") from err
+
+    # 문서가 지워진 뒤 파일 정리 (원본·표시용·처리 결과). 실패한 파일은 고아 로그에 남긴다 (§4 고아 파일 정책).
+    paths = []
+    for _, doc in children:
+        for key in ("storage_path", "display_path"):
+            path = doc.get(key)
+            if isinstance(path, str) and path and path not in paths:
+                paths.append(path)
+    _cleanup_uploaded(paths)

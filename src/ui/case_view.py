@@ -14,7 +14,7 @@ import streamlit as st
 from src.config import is_dev_mode
 from src.errors import AppError
 from src.services import auth, workflow
-from src.services.cases import load_case, load_image
+from src.services.cases import delete_case, load_case, load_image
 from src.ui import style
 
 #: 등록 담당자도 본인 등록 건의 작업 화면을 연다. 단, 영상 뷰어 탭만 보인다 (2차 회의 결정, 계약 v2.7 §6.1·§7,
@@ -207,3 +207,54 @@ def render() -> None:
             )
     with work, style.card():
         _actions_panel(case, role, uid)
+        _delete_section(case, role, uid)
+
+
+# --- 케이스 삭제 (계약 v2.7 §6.1, #83): 접수 상태만, 등록자 본인·관리자 -------------------------
+
+def can_delete(role: str | None, uid: str, case: dict) -> bool:
+    """[삭제] 버튼을 보일지. 권한은 delete_case가 서버에서 다시 검사한다."""
+    if case.get("status") != "registered":
+        return False
+    return role == "admin" or (role == "registrar" and case.get("registered_by") == uid)
+
+
+def _ask_delete(case_id: str) -> None:
+    st.session_state["case_view_confirm_delete"] = case_id  # 다른 케이스를 열면 확인 창이 따라오지 않게 케이스로 기억
+
+
+def _cancel_delete() -> None:
+    st.session_state.pop("case_view_confirm_delete", None)
+
+
+def _do_delete(case_id: str, label: str, actor_uid: str) -> None:
+    st.session_state.pop("case_view_confirm_delete", None)
+    try:
+        delete_case(case_id, actor_uid=actor_uid)
+    except AppError as err:
+        st.session_state["case_view_flash"] = ("error", str(err) or "케이스를 삭제할 수 없습니다.")
+        return
+    except Exception:
+        st.session_state["case_view_flash"] = ("error", "예상하지 못한 오류가 발생했습니다. 관리자에게 알려 주세요.")
+        return
+    for key in ("selected_case_id", "selected_image_id"):  # 지운 케이스를 다른 화면이 열지 않게
+        st.session_state.pop(key, None)
+    st.session_state["case_list_flash"] = f"{label} 케이스를 삭제했어요."
+    st.session_state["nav_screen"] = "list"
+
+
+def _delete_section(case: dict, role: str | None, uid: str) -> None:
+    if not can_delete(role, uid, case):
+        return
+    st.divider()
+    if st.session_state.get("case_view_confirm_delete") != case["case_id"]:
+        st.button("케이스 삭제", key="case_view_delete", use_container_width=True, on_click=_ask_delete,
+                  args=(case["case_id"],))
+        st.caption("잘못 등록했다면 배정 전(접수 상태)에만 삭제할 수 있어요.")
+        return
+    label = str(case.get("case_label", ""))
+    st.warning(f"{label} 케이스를 삭제할까요? 영상 파일과 자동 점검·처리 기록이 모두 지워지고 되돌릴 수 없어요.")
+    yes, no = st.columns(2)
+    yes.button("정말 삭제", type="primary", key="case_view_delete_yes", use_container_width=True,
+               on_click=_do_delete, args=(case["case_id"], label, uid))
+    no.button("취소", key="case_view_delete_no", use_container_width=True, on_click=_cancel_delete)

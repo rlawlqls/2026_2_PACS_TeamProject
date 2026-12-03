@@ -141,6 +141,9 @@ def render() -> None:
         style.show_app_error(err)
         return
     names = auth.display_names(c.get("assigned_reviewer_uid") for c in found)
+    flash = st.session_state.pop("case_list_flash", None)  # 케이스 화면에서 삭제한 직후 안내
+    if flash:
+        st.success(flash)
 
     # 고르는 칸: 케이스(글자를 치면 줄어든다) · 검사 종류 · 담당 검토자
     by_case = _case_options(found)
