@@ -9,17 +9,21 @@
 3. 측정값·사유는 같은 표시용 영상(`load_image`, §5)에 지금 기준(`DEFAULT_THRESHOLDS`)으로
    `check_quality`를 다시 실행해 보여 준다. 저장된 점검 기록을 읽는 함수는 아직 계약에 없다 (#45).
 4. "현재 결과로 점검 기록 저장" 버튼은 `save_quality_check`로 결과를 저장한다.
+5. 아래쪽 "AI 촬영 점검"은 버튼을 누르면 같은 표시용 영상에 분할 모델(`src/ai/segment.py`)을 실행해
+   폐·심장 윤곽선과 폐 잘림 여부를 보여 준다. 결과는 저장하지 않는다 (화면에서만 확인).
 
 화면 문구·표를 만드는 함수는 Streamlit을 쓰지 않아 테스트에서 바로 부를 수 있다.
 `st.session_state` 키는 `quality_` 접두사만 쓴다 (§7).
 """
 
 import html
+import time
 
 import cv2
 import numpy as np
 import streamlit as st
 
+from src.ai import segment
 from src.errors import AppError
 from src.quality.checker import (
     CHECKER_VERSION,
@@ -74,6 +78,42 @@ SMALL_IMAGE_NOTE = (
 )
 
 _THUMBNAIL_SIDE = 320  # 화면에 띄우는 미리보기 긴 변 (점검은 원래 크기로 한다)
+
+# --- AI 촬영 점검 (분할 모델) ---------------------------------------------------
+
+#: AI 촬영 점검 상태 → (화면 표시, 배지 색)
+AI_STATUS_LABELS = {
+    segment.CAPTURE_PASS: ("폐 잘림 없음", "green"),
+    segment.CAPTURE_REVIEW: ("확인 필요", "orange"),
+    segment.CAPTURE_UNAVAILABLE: ("AI 점검 불가", "gray"),
+}
+
+AI_INTRO = (
+    "분할 모델이 영상에서 폐와 심장을 찾고, 폐가 영상 밖으로 잘렸는지 확인합니다. "
+    "화질 점검(밝기·대비·흐림)이 보지 못하는 촬영 범위를 봅니다. 정면 흉부 X-ray 전용입니다."
+)
+
+AI_NOT_INSTALLED = (
+    "AI 모델 라이브러리(torch, torchxrayvision)가 설치되어 있지 않아 AI 촬영 점검을 쓸 수 없습니다. "
+    "화질 점검은 그대로 쓸 수 있습니다."
+)
+
+AI_COLOR_NOTE = (
+    "윤곽선: 파랑 = 오른쪽 폐, 초록 = 왼쪽 폐, 빨강 = 심장. "
+    "X-ray는 환자를 마주 보는 방향이라 영상의 오른쪽이 환자의 왼쪽입니다."
+)
+
+AI_LIMITATION_NOTES = (
+    "모델은 공개 사전학습 분할 모델(TorchXRayVision의 ChestX-Det PSPNet)이며, 이 프로젝트에서 따로 학습하지 않았습니다.",
+    "정면 흉부 X-ray로 학습된 모델입니다. 측면 영상, 뼈 강조 영상, 흉부가 아닌 영상에서는 폐·심장을 찾지 못해 "
+    "'AI 점검 불가'로 표시하고 폐 잘림을 판단하지 않습니다.",
+    "폐 잘림 기준은 폐를 인위적으로 잘라 낸 정면 영상(LIDC-IDRI 12장)으로 정했습니다. "
+    "실제로 잘못 촬영된 영상이나 다른 병원 영상에서는 확인하지 않았습니다.",
+    "영상이 많이 흐리거나 어두우면 분할 결과도 달라질 수 있습니다. 화질 경고가 있으면 윤곽선을 직접 확인해 주세요.",
+    "'폐 잘림 없음'은 폐가 영상 경계에 닿지 않았다는 뜻일 뿐, 영상이 좋다거나 진단할 수 있다는 판정이 아닙니다.",
+)
+
+_AI_OVERLAY_SIDE = 640   # 윤곽선을 그린 영상의 화면 표시 긴 변
 
 
 def status_badge(status: str | None) -> str:
@@ -170,6 +210,60 @@ def make_thumbnail(gray: np.ndarray, side: int = _THUMBNAIL_SIDE) -> np.ndarray:
         return gray.copy()
     size = (max(1, round(width * scale)), max(1, round(height * scale)))
     return cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
+
+
+def ai_status_badge(status: str) -> str:
+    """AI 촬영 점검 상태를 색 배지 HTML로 바꾼다. 모르는 값은 회색 배지에 그대로(escape해서) 보여 준다."""
+    label, color = AI_STATUS_LABELS.get(status, (str(status), "gray"))
+    return f'<span class="pacs-badge {color}">{html.escape(label)}</span>'
+
+
+def ai_touch_rows(capture: dict) -> list[dict]:
+    """check_capture 결과 → 표 행 4개 (영상의 변, 경계에 닿은 폐 길이, 기준, 판정).
+
+    판정은 다시 계산하지 않고 capture["clipped_sides"]에서 가져온다.
+    """
+    limit = f'{segment.CONFIG["clip_min_touch"] * 100:.0f}% 미만'
+    return [
+        {
+            "side": label,
+            "touch": f'{capture["border_touch"][side] * 100:.1f}%',
+            "criterion": limit,
+            "verdict": "⚠️ 잘림 의심" if side in capture["clipped_sides"] else "기준 안",
+        }
+        for side, label in segment.SIDE_LABELS.items()
+    ]
+
+
+def ai_touch_table_markdown(rows: list[dict]) -> str:
+    lines = ["| 영상의 변 | 경계에 닿은 폐 길이 (변 길이 대비) | 기준 | 판정 |", "|---|---:|---|---|"]
+    for row in rows:
+        cells = (row["side"], row["touch"], row["criterion"], row["verdict"])
+        lines.append("| " + " | ".join(html.escape(c) for c in cells) + " |")
+    return "\n".join(lines)
+
+
+def ai_area_text(result: dict) -> str:
+    """찾은 폐·심장이 영상에서 차지하는 넓이를 한 줄로."""
+    parts = [f'{segment.STRUCTURE_LABELS[name]} {result["area_fraction"][name] * 100:.1f}%'
+             for name in ("Right Lung", "Left Lung", "Heart")]
+    return "찾은 구조의 넓이 (영상 전체 대비): " + " · ".join(parts)
+
+
+def run_ai_check(gray: np.ndarray) -> dict:
+    """영상 1장에 분할 모델을 실행하고, 화면에 보여 줄 값만 추려 돌려준다 (마스크 원본은 담지 않는다)."""
+    started = time.perf_counter()
+    result = segment.segment_chest(gray)
+    capture = segment.check_capture(result)
+    overlay = segment.draw_overlay(gray, result["masks"])
+    return {
+        "capture": capture,
+        "area_text": ai_area_text(result),
+        "confidence_reasons": result["confidence_reasons"],
+        "overlay": make_thumbnail(overlay, _AI_OVERLAY_SIDE),
+        "model": result["model"],
+        "seconds": time.perf_counter() - started,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -274,3 +368,57 @@ def render() -> None:
     with st.expander("이 점검의 의미와 한계"):
         st.markdown(EDUCATION_NOTE)
         st.markdown("\n".join(f"- {note}" for note in LIMITATION_NOTES))
+
+    _render_ai(image_id)
+
+
+def _render_ai(image_id: str) -> None:
+    """AI 촬영 점검 구역. 추론은 1~4초 걸리므로 버튼을 눌렀을 때만 실행하고 결과를 세션에 둔다."""
+    st.divider()
+    style.page_header("AI 촬영 점검", AI_INTRO)
+    if not segment.is_available():
+        st.info(AI_NOT_INSTALLED)
+        return
+
+    key = (image_id, segment.SEGMENT_VERSION)
+    cache = st.session_state.get("quality_ai_cache")
+    if cache and cache["key"] != key:      # 다른 영상을 고르면 이전 AI 결과는 버린다 (§7)
+        cache = None
+        st.session_state.pop("quality_ai_cache", None)
+
+    if st.button("AI 촬영 점검 실행", key="quality_ai_run"):
+        try:
+            with st.spinner("AI 모델이 영상을 분석하는 중입니다. 처음 실행할 때는 모델을 불러오느라 더 걸립니다."):
+                cache = {"key": key, **run_ai_check(cases.load_image(image_id))}
+        except AppError as err:
+            style.show_app_error(err)
+            return
+        st.session_state["quality_ai_cache"] = cache
+    if not cache:
+        st.caption("버튼을 누르면 이 영상에 AI 모델을 실행합니다. 결과는 저장되지 않고 화면에서만 확인합니다.")
+        return
+
+    capture = cache["capture"]
+    left, right = st.columns([1, 1])
+    with left:
+        st.image(cache["overlay"], caption="AI가 찾은 폐·심장 윤곽선", use_column_width=True)
+        st.caption(AI_COLOR_NOTE)
+    with right:
+        st.markdown(f'AI 촬영 점검 결과 {ai_status_badge(capture["status"])}', unsafe_allow_html=True)
+        if capture["status"] == segment.CAPTURE_PASS:
+            st.success("폐가 영상 경계에 닿지 않았습니다 (의학적 판정 아님).")
+        elif capture["status"] == segment.CAPTURE_REVIEW:
+            for reason in capture["reasons"]:
+                st.warning(reason)
+        else:
+            st.info(" ".join(capture["reasons"] + cache["confidence_reasons"])
+                    + " 이 영상에서는 폐 잘림을 판단하지 않았습니다.")
+        if capture["status"] != segment.CAPTURE_UNAVAILABLE:
+            st.markdown(ai_touch_table_markdown(ai_touch_rows(capture)))
+        st.caption(cache["area_text"])
+        model = cache["model"]
+        st.caption(f'모델 {model["model_name"]} · 판정 방식 버전 {model["segment_version"]} · '
+                   f'입력 {model["input_side"]}×{model["input_side"]} · 걸린 시간 {cache["seconds"]:.1f}초')
+
+    with st.expander("AI 촬영 점검의 의미와 한계"):
+        st.markdown("\n".join(f"- {note}" for note in AI_LIMITATION_NOTES))
