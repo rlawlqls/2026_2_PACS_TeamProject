@@ -5,6 +5,7 @@
   (없으면 건너뜀). 처음 실행하면 모델 가중치 273MB를 내려받는다.
 """
 
+import importlib.util
 import json
 from pathlib import Path
 
@@ -201,6 +202,62 @@ def test_model_info_has_settings_and_is_json_serializable():
     info = segment.model_info()
     assert info["model_name"] == "chestx-det-pspnet" and info["segment_version"] == segment.SEGMENT_VERSION
     json.dumps(info)
+
+
+# ---------------------------------------------------------------------------
+# 실험 스크립트의 영상 준비 함수 (docs/experiments/ai_capture_check_experiment.py)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def experiment():
+    path = Path(__file__).resolve().parents[1] / "docs" / "experiments" / "ai_capture_check_experiment.py"
+    spec = importlib.util.spec_from_file_location("ai_capture_check_experiment", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_experiment_dice(experiment):
+    a = np.zeros((10, 10), bool)
+    a[:, :5] = True
+    b = np.zeros((10, 10), bool)
+    b[:, :10] = True
+    assert experiment.dice(a, a) == 1.0
+    assert experiment.dice(a, b) == pytest.approx(2 * 50 / 150)
+    assert experiment.dice(a, ~b) == 0.0
+    assert experiment.dice(~b, ~b) == 1.0          # 둘 다 비어 있으면 같은 결과로 본다
+
+
+def test_experiment_cut_lung_removes_given_fraction_of_lung_box(experiment):
+    gray = np.arange(100 * 200, dtype=np.uint32).reshape(100, 200).astype(np.uint8)
+    before = gray.copy()
+    roi = {"x": 40, "y": 20, "width": 101, "height": 61}       # 폐 사각형: x 40~140, y 20~80
+    assert experiment.cut_lung(gray, roi, "top", 0.1).shape == (100 - 26, 200)      # 20 + 60 × 0.1
+    assert experiment.cut_lung(gray, roi, "bottom", 0.1).shape == (74, 200)         # 80 - 60 × 0.1
+    assert experiment.cut_lung(gray, roi, "left", 0.2).shape == (100, 200 - 60)     # 40 + 100 × 0.2
+    assert experiment.cut_lung(gray, roi, "right", 0.2).shape == (100, 120)         # 140 - 100 × 0.2
+    assert np.array_equal(gray, before)
+    with pytest.raises(ValueError):
+        experiment.cut_lung(gray, roi, "front", 0.1)
+
+
+def test_experiment_control_cut_keeps_whole_lung_box(experiment):
+    gray = np.zeros((100, 200), np.uint8)
+    roi = {"x": 40, "y": 20, "width": 101, "height": 61}
+    assert experiment.cut_lung(gray, roi, "top", None).shape == (90, 200)       # 위 여백 20의 절반만 자름
+    assert experiment.cut_lung(gray, roi, "bottom", None).shape == (90, 200)    # 폐 아래 끝(80)과 영상 끝 사이의 중간
+    assert experiment.cut_lung(gray, roi, "left", None).shape == (100, 180)
+    assert experiment.cut_lung(gray, roi, "right", None).shape == (100, 170)
+
+
+def test_experiment_pad_square_centers_image(experiment):
+    gray = np.full((40, 100), 200, np.uint8)
+    padded, top, left = experiment.pad_square(gray)
+    assert padded.shape == (100, 100) and (top, left) == (30, 0)
+    assert np.array_equal(padded[30:70], gray) and padded[:30].max() == 0
+
+
+def test_experiment_frontal_list_has_twelve_files(experiment):
+    assert len(set(experiment.CONFIG["frontal_files"])) == 12
 
 
 # ---------------------------------------------------------------------------
