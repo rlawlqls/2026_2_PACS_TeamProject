@@ -54,10 +54,10 @@ STATUS_LABELS = {
 }
 
 BATCH_ROLES = ("registrar", "admin")   # 영상을 등록하는 역할 (§6.1)
-MAX_FILES = 30                          # 한 번에 점검하는 영상 수 (1장에 1~4초 걸린다)
+MAX_FILES = 20                          # 한 번에 점검하는 영상 수 (1장에 1~4초 걸리고, 올린 파일은 서버 메모리에 있다)
 MIN_SIDE = 32                           # §3.1 최소 크기
 PREVIEW_SIDE = 640                      # 화면에 보여 줄 영상의 긴 변
-_JPEG_QUALITY = 85                      # 미리보기는 JPEG로 줄여 세션에 둔다 (30장이어도 수 MB)
+_JPEG_QUALITY = 85                      # 미리보기는 JPEG로 줄여 세션에 둔다 (20장이어도 수 MB)
 
 INTRO = ("영상 여러 장을 한 번에 올리면 장마다 화질 점검과 AI 촬영 점검을 실행합니다. "
          "사람은 '확인 필요'로 나온 영상만 열어 보면 됩니다.")
@@ -224,22 +224,26 @@ def _to_list() -> None:
     st.session_state["nav_screen"] = "list"
 
 
-def _run_checks(files: list[tuple[str, bytes]], use_ai: bool) -> None:
-    """올린 파일을 차례로 점검해 세션에 둔다. 내용이 같은 파일은 한 번만 점검한다."""
+def _run_checks(files: list, use_ai: bool) -> None:
+    """올린 파일을 차례로 점검해 세션에 둔다. 내용이 같은 파일은 한 번만 점검한다.
+
+    파일 내용은 한 장씩 읽는다 (여러 장을 한꺼번에 읽어 메모리가 늘지 않게).
+    """
     done: dict[str, dict] = {}
     rows = []
     started = time.perf_counter()
     progress = st.progress(0.0, text="점검 중입니다")
-    for number, (name, data) in enumerate(files, start=1):
+    for number, item in enumerate(files, start=1):
+        data = item.getvalue()
         digest = hashlib.sha256(data).hexdigest()
         if digest not in done:
             done[digest] = check_one(data, use_ai=use_ai)
-        rows.append({"number": number, "name": name, **done[digest]})
+        rows.append({"number": number, "name": item.name, **done[digest]})
         progress.progress(number / len(files), text=f"점검 중입니다 ({number}/{len(files)})")
     progress.empty()
     st.session_state["batch_results"] = {
         "rows": rows,
-        "names": [name for name, _ in files],
+        "names": [item.name for item in files],
         "seconds": time.perf_counter() - started,
         "used_ai": use_ai,
     }
@@ -291,7 +295,7 @@ def render() -> None:
         f"영상 파일 여러 장 선택 (DICOM·PNG·JPEG, 한 장에 25MB 이하, 한 번에 {MAX_FILES}장까지)",
         type=["dcm", "png", "jpg", "jpeg"], accept_multiple_files=True, key="batch_upload",
     )
-    files = [(item.name, item.getvalue()) for item in uploaded or []]
+    files = list(uploaded or [])
     if len(files) > MAX_FILES:
         st.warning(f"{len(files)}장 중 앞의 {MAX_FILES}장만 점검합니다.")
         files = files[:MAX_FILES]
@@ -306,6 +310,6 @@ def render() -> None:
     results = st.session_state.get("batch_results")
     if not results:
         return
-    if results["names"] != [name for name, _ in files]:
+    if results["names"] != [item.name for item in files]:
         st.info("올린 파일이 바뀌었습니다. 아래는 이전에 점검한 결과입니다. [점검 시작]을 누르면 다시 점검합니다.")
     _show_results(results)
