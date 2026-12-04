@@ -101,10 +101,10 @@ def test_render_view_returns_rgb_with_long_side_and_keeps_input(samples):
     gray = samples["normal"].copy()
     original = gray.copy()
 
-    view = viewer.render_view(gray, viewer.view_window(gray.shape, 2.0), display_side=300)
+    view = viewer.render_view(gray, viewer.view_window(gray.shape, 2.0), display_side=384)   # 128px의 3배
 
     assert view.dtype == np.uint8 and view.ndim == 3 and view.shape[2] == 3
-    assert max(view.shape[:2]) == 300
+    assert max(view.shape[:2]) == 384
     np.testing.assert_array_equal(gray, original)
 
 
@@ -566,10 +566,119 @@ def test_viewer_shows_gaussian_notice_for_large_kernel(dev_viewer):
 
 
 # ---------------------------------------------------------------------------
-# 전체화면 안내 (#69)
+# 화면용 영상 해상도: 전체화면에서도 크고 선명하게 (#69 안내문을 실제 수정으로 바꿈)
 # ---------------------------------------------------------------------------
 
-def test_viewer_tells_how_to_see_image_larger_than_fullscreen(dev_viewer):
-    assert f"{viewer.DISPLAY_SIDE}px" in viewer.FULLSCREEN_NOTE
-    assert "확대 배율" in viewer.FULLSCREEN_NOTE
+@pytest.fixture
+def shown_images(monkeypatch):
+    """st.image에 넘어간 배열을 그린 순서대로 모은다 (AppTest는 같은 프로세스에서 탭을 실행한다).
+
+    dev_viewer보다 먼저 받아야 첫 실행의 영상도 담긴다.
+    """
+    shown = []
+    real_image = viewer.st.image
+
+    def record(image, *args, **kwargs):
+        shown.append(image)
+        return real_image(image, *args, **kwargs)
+
+    monkeypatch.setattr(viewer.st, "image", record)
+    return shown
+
+
+def _has_roi_color(view: np.ndarray) -> bool:
+    return bool((view == np.array(viewer.ROI_COLOR, dtype=np.uint8)).all(axis=2).any())
+
+
+@pytest.mark.parametrize("crop, side, expected", [
+    ((256, 256), 1440, (1280, 1280)),      # 5배
+    ((64, 64), 1440, (1408, 1408)),        # 22배
+    ((32, 32), 1440, (1440, 1440)),        # 45배: 나누어떨어지면 긴 변이 기준값
+    ((1440, 1440), 1440, (1440, 1440)),
+    ((1000, 800), 1440, (1000, 800)),      # 2배 하면 기준을 넘으므로 그대로
+    ((2048, 2048), 1440, (1440, 1440)),    # 축소
+    ((1700, 1200), 1440, (1440, 1016)),
+    ((400, 100), 200, (200, 50)),
+    ((1, 1), 1440, (1440, 1440)),
+    ((1, 50), 1440, (28, 1400)),           # 1픽셀 폭
+    ((2000, 1), 1440, (1440, 1)),          # 줄여도 짧은 변은 최소 1픽셀
+    ((3, 5000), 1440, (1, 1440)),
+])
+def test_display_size_uses_integer_factor_and_keeps_ratio(crop, side, expected):
+    out_w, out_h = viewer.display_size(*crop, side)
+
+    assert (out_w, out_h) == expected
+    assert max(out_w, out_h) <= side
+    if max(crop) <= side:                                   # 확대: 가로·세로 같은 정수배
+        assert out_w % crop[0] == 0 and out_w // crop[0] == out_h // crop[1] and out_h % crop[1] == 0
+        assert max(out_w, out_h) > side / 2
+
+
+def test_display_side_fits_streamlit_image_limit():
+    # Streamlit은 이 폭을 넘는 영상을 다시 줄여(BILINEAR) 정수배 픽셀이 흐려진다.
+    from streamlit.elements.image import MAXIMUM_CONTENT_WIDTH
+
+    assert viewer.DISPLAY_SIDE == 1440
+    assert viewer.DISPLAY_SIDE <= MAXIMUM_CONTENT_WIDTH
+
+
+def test_render_view_enlarges_every_pixel_to_same_size_block():
+    gray = np.random.default_rng(0).integers(0, 256, size=(48, 64), dtype=np.uint8)
+    original = gray.copy()
+
+    view = viewer.render_view(gray, (0, 0, 64, 48))
+
+    factor = viewer.DISPLAY_SIDE // 64
+    assert view.shape == (48 * factor, 64 * factor, 3) and view.dtype == np.uint8
+    blocks = np.kron(gray, np.ones((factor, factor), dtype=np.uint8))
+    for channel in range(3):
+        np.testing.assert_array_equal(view[..., channel], blocks)
+    np.testing.assert_array_equal(gray, original)
+
+
+def test_render_view_shrinks_large_image_to_display_side_and_keeps_input():
+    gray = np.random.default_rng(1).integers(0, 256, size=(2048, 2048), dtype=np.uint8)
+    original = gray.copy()
+
+    view = viewer.render_view(gray, viewer.view_window(gray.shape), viewer.default_roi(gray.shape))
+
+    assert view.shape == (viewer.DISPLAY_SIDE, viewer.DISPLAY_SIDE, 3)
+    np.testing.assert_array_equal(gray, original)
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (300, 1), (1, 300), (5, 3000), (3000, 5), (40, 33), (2007, 1721)])
+def test_render_view_handles_tiny_and_extreme_shapes(shape):
+    gray = np.full(shape, 90, dtype=np.uint8)
+    height, width = shape
+    roi = {"x": 0, "y": 0, "width": width, "height": height}
+
+    view = viewer.render_view(gray, (0, 0, width, height), roi)
+
+    assert view.dtype == np.uint8
+    assert view.shape == (*viewer.display_size(width, height)[::-1], 3)
+    assert max(view.shape[:2]) <= viewer.DISPLAY_SIDE
+    if max(shape) <= viewer.DISPLAY_SIDE:                   # 확대는 비율이 정확히 유지된다
+        assert view.shape[1] * height == view.shape[0] * width
+    assert (gray == 90).all()
+
+
+def test_render_view_roi_rectangle_stays_inside_roi_at_default_resolution():
+    gray = np.zeros((256, 256), dtype=np.uint8)
+    roi = {"x": 64, "y": 64, "width": 128, "height": 128}
+    color = np.array(viewer.ROI_COLOR, dtype=np.uint8)
+
+    view = viewer.render_view(gray, (0, 0, 256, 256), roi)   # 5배 → 화면 320~959
+
+    drawn = (view == color).all(axis=2)
+    rows, cols = np.nonzero(drawn)
+    assert (rows.min(), rows.max(), cols.min(), cols.max()) == (320, 959, 320, 959)
+    thickness = round(view.shape[0] / viewer.ROI_LINE_PER_SIDE)   # 1280px → 4겹
+    assert thickness == 4
+    assert drawn[320:320 + thickness, 640].all() and not drawn[320 + thickness, 640]
+
+
+def test_viewer_shows_high_resolution_image_and_fullscreen_note(shown_images, dev_viewer):
+    assert max(shown_images[-1].shape[:2]) == 1280          # 256px 샘플의 5배 (예전에는 720)
+    assert "까지만 커집니다" not in viewer.FULLSCREEN_NOTE    # 고치기 전 한계 안내가 남아 있지 않다
+    assert "전체화면" in viewer.FULLSCREEN_NOTE and "확대 배율" in viewer.FULLSCREEN_NOTE
     assert viewer.FULLSCREEN_NOTE in [c.value for c in dev_viewer.caption]
