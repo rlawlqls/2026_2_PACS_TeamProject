@@ -514,3 +514,122 @@ def test_threshold_experiment_small_images_reports_both_orders(qexp):
     for order in ("shrink_then_blur", "blur_then_shrink"):
         assert f"{order}_2.0_detected" in row
         assert f"{order}_2.0_max" in row
+
+
+# ---------------------------------------------------------------------------
+# 자동 점검 결과 탭 — AI 촬영 점검 구역 (분할 모델, src/ai/segment.py)
+# 모델 추론(segment._predict)을 가짜 확률로 바꿔 끼워, 모델이 설치되지 않은 환경에서도 화면을 확인한다.
+# ---------------------------------------------------------------------------
+from src.ai import segment  # noqa: E402
+
+AI_NAMES = list(segment.STRUCTURE_LABELS)
+
+
+def ai_fake_probs(lung_bottom: int = 400, heart: bool = True) -> np.ndarray:
+    probs = np.zeros((len(AI_NAMES), 512, 512), np.float32)
+    probs[AI_NAMES.index("Right Lung"), 120:lung_bottom, 80:230] = 0.9
+    probs[AI_NAMES.index("Left Lung"), 120:lung_bottom, 290:440] = 0.9
+    if heart:
+        probs[AI_NAMES.index("Heart"), 280:400, 200:340] = 0.9
+    return probs
+
+
+@pytest.fixture
+def ai_panel(monkeypatch):
+    """케이스 1개가 선택된 자동 점검 탭 + 가짜 AI 모델. state["probs"]를 바꾸면 추론 결과가 바뀐다."""
+    state = {"probs": ai_fake_probs(), "calls": 0}
+
+    def predict(gray):
+        state["calls"] += 1
+        return AI_NAMES, state["probs"]
+
+    monkeypatch.setattr(segment, "is_available", lambda: True)
+    monkeypatch.setattr(segment, "_predict", predict)
+    monkeypatch.setattr(cases, "load_case",
+                        lambda case_id, *, actor_uid: {"case_id": case_id, "image_id": f"img_{case_id}",
+                                                       "case_label": "AI", "latest_quality_status": "pass"})
+    monkeypatch.setattr(cases, "load_image", lambda image_id: make_samples(seed=0)["normal"].copy())
+    state["at"] = run_panel('st.session_state["selected_case_id"] = st.session_state.get("pick", "case_a")')
+    return state
+
+
+def test_ai_status_badge_shows_capture_status_and_escapes_unknown_value():
+    assert "폐 잘림 없음" in qp.ai_status_badge("pass") and "green" in qp.ai_status_badge("pass")
+    assert "확인 필요" in qp.ai_status_badge("review") and "orange" in qp.ai_status_badge("review")
+    assert "AI 점검 불가" in qp.ai_status_badge("unavailable")
+    assert "<b>" not in qp.ai_status_badge("<b>x</b>")
+
+
+def test_ai_touch_rows_follow_check_capture_result():
+    capture = {"status": "review", "clipped_sides": ["bottom"],
+               "border_touch": {"top": 0.0, "bottom": 0.412, "left": 0.0, "right": 0.01}}
+    rows = qp.ai_touch_rows(capture)
+    assert [row["side"] for row in rows] == ["위쪽", "아래쪽", "왼쪽", "오른쪽"]
+    assert rows[1] == {"side": "아래쪽", "touch": "41.2%", "criterion": "3% 미만", "verdict": "⚠️ 잘림 의심"}
+    assert rows[3]["touch"] == "1.0%" and rows[3]["verdict"] == "기준 안"
+    table = qp.ai_touch_table_markdown(rows)
+    assert table.startswith("| 영상의 변 |") and "| 아래쪽 | 41.2% | 3% 미만 | ⚠️ 잘림 의심 |" in table
+
+
+def test_ai_section_does_not_run_model_until_button_is_pressed(ai_panel):
+    at = ai_panel["at"]
+    assert not at.exception and ai_panel["calls"] == 0
+    assert any("버튼을 누르면 이 영상에 AI 모델을 실행합니다" in c for c in texts(at.caption))
+    assert "quality_ai_cache" not in at.session_state
+
+
+def test_ai_section_shows_pass_result_after_button(ai_panel):
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert not at.exception and ai_panel["calls"] == 1
+    assert "폐가 영상 경계에 닿지 않았습니다 (의학적 판정 아님)." in texts(at.success)
+    assert any("폐 잘림 없음" in m for m in texts(at.markdown))
+    assert any(m.startswith("| 영상의 변 |") for m in texts(at.markdown))
+    assert any("chestx-det-pspnet" in c and segment.SEGMENT_VERSION in c for c in texts(at.caption))
+    overlay = at.session_state["quality_ai_cache"]["overlay"]
+    assert overlay.ndim == 3 and overlay.shape[2] == 3
+    at = at.run()                                    # 다시 그려도 모델을 다시 실행하지 않는다
+    assert ai_panel["calls"] == 1 and "폐가 영상 경계에 닿지 않았습니다 (의학적 판정 아님)." in texts(at.success)
+
+
+def test_ai_section_warns_when_lung_touches_border(ai_panel):
+    ai_panel["probs"] = ai_fake_probs(lung_bottom=512)
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert "폐가 영상 아래쪽에서 잘렸을 수 있습니다." in texts(at.warning)
+    table = next(m for m in texts(at.markdown) if m.startswith("| 영상의 변 |"))
+    assert "⚠️ 잘림 의심" in table
+
+
+def test_ai_section_shows_unavailable_when_heart_is_not_found(ai_panel):
+    ai_panel["probs"] = ai_fake_probs(heart=False)
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert any("AI가 폐나 심장을 찾지 못했습니다" in m and "폐 잘림을 판단하지 않았습니다" in m for m in texts(at.info))
+    assert not any(m.startswith("| 영상의 변 |") for m in texts(at.markdown))
+
+
+def test_ai_section_discards_result_when_another_image_is_selected(ai_panel):
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert at.session_state["quality_ai_cache"]["key"][0] == "img_case_a"
+    at.session_state["pick"] = "case_b"
+    at = at.run()
+    assert "quality_ai_cache" not in at.session_state
+    assert any("버튼을 누르면 이 영상에 AI 모델을 실행합니다" in c for c in texts(at.caption))
+
+
+def test_ai_section_explains_when_libraries_are_not_installed(ai_panel, monkeypatch):
+    monkeypatch.setattr(segment, "is_available", lambda: False)
+    at = ai_panel["at"].run()
+    assert not at.exception
+    assert qp.AI_NOT_INSTALLED in texts(at.info)
+    assert "quality_ai_run" not in {b.key for b in at.button}
+    assert "팀 기준상 경고 없음 (의학적 판정 아님)" in texts(at.success)      # 화질 점검은 그대로 보인다
+
+
+def test_ai_section_shows_error_when_model_cannot_be_loaded(ai_panel, monkeypatch):
+    def broken(gray):
+        raise NotFoundError("AI 모델 파일을 불러오지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.")
+
+    monkeypatch.setattr(segment, "_predict", broken)
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert not at.exception
+    assert any("AI 모델 파일을 불러오지 못했습니다" in e for e in texts(at.error))
+    assert "quality_ai_cache" not in at.session_state
