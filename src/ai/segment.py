@@ -106,11 +106,12 @@ def model_info() -> dict:
     """기록·보고서용 모델 정보 (JSON으로 저장할 수 있는 값만)."""
     info = {"model_name": CONFIG["model_name"], "weights": _WEIGHTS_NAME, "input_side": CONFIG["input_side"],
             "threshold": CONFIG["threshold"], "segment_version": SEGMENT_VERSION}
-    if is_available():
+    try:
         import torch
         import torchxrayvision as xrv
-
-        info.update({"torchxrayvision": xrv.__version__, "torch": torch.__version__})
+    except ImportError:     # 설치되어 있지 않으면 라이브러리 버전은 뺀다
+        return info
+    info.update({"torchxrayvision": xrv.__version__, "torch": torch.__version__})
     return info
 
 
