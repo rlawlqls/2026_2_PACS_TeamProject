@@ -113,7 +113,8 @@ AI_LIMITATION_NOTES = (
     "'폐 잘림 없음'은 폐가 영상 경계에 닿지 않았다는 뜻일 뿐, 영상이 좋다거나 진단할 수 있다는 판정이 아닙니다.",
 )
 
-_AI_OVERLAY_SIDE = 640   # 윤곽선을 그린 영상의 화면 표시 긴 변
+_AI_OVERLAY_SIDE = 640   # 윤곽선을 그린 영상의 긴 변 (세션에 두는 크기)
+_AI_DISPLAY_WIDTH = 480  # 화면에 보여 주는 너비. 넓은 화면에서 칸 너비만큼 늘어나 흐려지지 않게 고정한다
 
 
 def status_badge(status: str | None) -> str:
@@ -399,9 +400,9 @@ def _render_ai(image_id: str) -> None:
         return
 
     capture = cache["capture"]
-    left, right = st.columns([1, 1])
+    left, right = st.columns([2, 3])
     with left:
-        st.image(cache["overlay"], caption="AI가 찾은 폐·심장 윤곽선", use_column_width=True)
+        st.image(cache["overlay"], caption="AI가 찾은 폐·심장 윤곽선", width=_AI_DISPLAY_WIDTH)
         st.caption(AI_COLOR_NOTE)
     with right:
         st.markdown(f'AI 촬영 점검 결과 {ai_status_badge(capture["status"])}', unsafe_allow_html=True)
