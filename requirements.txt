@@ -1,4 +1,5 @@
 # requirements.txt - ASCII only (Korean Windows pip reads this file as cp949). Adding a package needs an issue; changing a pinned version needs agreement from all members (TEAM_CONTRACT section 12)
+--extra-index-url https://download.pytorch.org/whl/cpu
 streamlit==1.32.0
 firebase-admin==6.4.0
 opencv-python-headless==4.9.0.80
@@ -9,3 +10,6 @@ requests==2.31.0
 pydicom==3.0.2
 pyarrow==19.0.1
 pytest==8.1.0
+torch==2.15.0
+torchvision==0.29.2
+torchxrayvision==1.5.7
