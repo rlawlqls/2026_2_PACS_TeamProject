@@ -56,7 +56,8 @@ STATUS_LABELS = {
 BATCH_ROLES = ("registrar", "admin")   # 영상을 등록하는 역할 (§6.1)
 MAX_FILES = 20                          # 한 번에 점검하는 영상 수 (1장에 1~4초 걸리고, 올린 파일은 서버 메모리에 있다)
 MIN_SIDE = 32                           # §3.1 최소 크기
-PREVIEW_SIDE = 640                      # 화면에 보여 줄 영상의 긴 변
+PREVIEW_SIDE = 640                      # 화면에 보여 줄 영상의 긴 변 (세션에 두는 크기)
+DISPLAY_WIDTH = 480                     # 화면에 보여 주는 너비. 넓은 화면에서 늘어나 흐려지지 않게 고정한다
 _JPEG_QUALITY = 85                      # 미리보기는 JPEG로 줄여 세션에 둔다 (20장이어도 수 MB)
 
 INTRO = ("영상 여러 장을 한 번에 올리면 장마다 화질 점검과 AI 촬영 점검을 실행합니다. "
@@ -273,10 +274,10 @@ def _show_results(results: dict) -> None:
     picked = st.selectbox("영상 선택", labels, key="batch_pick")
     row = viewable[labels.index(picked)] if picked in labels else viewable[0]
     left, right = st.columns(2)
-    left.image(row["preview"], caption=f'원본 · {row["size"]}px', use_column_width=True)
+    left.image(row["preview"], caption=f'원본 · {row["size"]}px', width=DISPLAY_WIDTH)
     if row["overlay"]:
         right.image(row["overlay"], caption="AI가 찾은 폐·심장 윤곽선 (파랑 오른쪽 폐 · 초록 왼쪽 폐 · 빨강 심장, "
-                                            "영상의 오른쪽이 환자의 왼쪽)", use_column_width=True)
+                                            "영상의 오른쪽이 환자의 왼쪽)", width=DISPLAY_WIDTH)
     st.markdown(f'결과 {status_badge(row["status"])} · 화질 점검: {html.escape(quality_text(row))} · '
                 f'AI 촬영 점검: {html.escape(capture_text(row))}', unsafe_allow_html=True)
 
