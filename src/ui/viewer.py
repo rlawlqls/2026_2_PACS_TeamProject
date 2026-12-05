@@ -461,7 +461,7 @@ def render() -> None:
     # ── 오른쪽: 원본 / 처리 결과 나란히 ───────────────────────────────────────
     with images:
         x0, y0, x1, y1 = window
-        left, right = st.columns(2)
+        left, right = st.columns(2, gap="medium")  # 원본과 결과(또는 안내문)가 붙어 보이지 않게
         with left:
             st.image(render_view(gray, window, drawn_roi), caption="원본", use_column_width=True)
         with right:
@@ -471,7 +471,7 @@ def render() -> None:
                 st.image(render_view(result["gray"], window, drawn_roi), caption=caption,
                          use_column_width=True)
             else:
-                st.info("알고리즘과 설정을 고른 뒤 '처리 적용'을 누르면 여기에 결과가 나옵니다.")
+                st.info("'처리 적용'을 누르면 여기에 결과가 나옵니다.")
         # 범위 표기는 "–"를 쓴다: markdown에서 물결표 두 개는 취소선으로 바뀐다.
         st.caption(
             f"표시 범위: x {x0}–{x1 - 1}, y {y0}–{y1 - 1} "
