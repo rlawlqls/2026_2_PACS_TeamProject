@@ -10,7 +10,9 @@
    `check_quality`를 다시 실행해 보여 준다. 저장된 점검 기록을 읽는 함수는 아직 계약에 없다 (#45).
 4. "현재 결과로 점검 기록 저장" 버튼은 `save_quality_check`로 결과를 저장한다.
 5. 아래쪽 "AI 촬영 점검"은 버튼을 누르면 같은 표시용 영상에 분할 모델(`src/ai/segment.py`)을 실행해
-   폐·심장 윤곽선과 폐 잘림 여부를 보여 준다. 결과는 저장하지 않는다 (화면에서만 확인).
+   폐·심장 윤곽선과 폐 잘림 여부를 보여 주고, 결과를 `save_ai_check`로 저장한다 (계약 v2.10).
+   저장된 최근 AI 점검 상태는 `load_case` 결과의 `latest_ai_status`로 보여 준다. 등록할 때 이미 한 번
+   자동으로 실행되므로(A의 등록 화면), 이 버튼은 다시 실행해 결과를 고쳐 저장하는 용도다.
 
 화면 문구·표를 만드는 함수는 Streamlit을 쓰지 않아 테스트에서 바로 부를 수 있다.
 `st.session_state` 키는 `quality_` 접두사만 쓴다 (§7).
@@ -250,6 +252,17 @@ def ai_status_badge(status: str) -> str:
     return f'<span class="pacs-badge {color}">{html.escape(label)}</span>'
 
 
+def saved_ai_badge(status: str | None) -> str:
+    """케이스에 저장된 최근 AI 촬영 점검 상태(latest_ai_status)의 배지. None이면 'AI 점검 전'.
+
+    아래 실행 결과와 같은 말('폐 잘림 없음')로 보여 준다. '경고 없음'이라고만 쓰면 바로 위 화질 점검의
+    '확인 필요'와 서로 어긋나 보인다 (둘은 다른 것을 본다: 화질 점검은 밝기·대비·흐림, AI는 폐 잘림).
+    """
+    if status is None:
+        return '<span class="pacs-badge gray">AI 점검 전</span>'
+    return ai_status_badge(status)
+
+
 def ai_touch_rows(capture: dict) -> list[dict]:
     """check_capture 결과 → 표 행 4개 (영상의 변, 경계에 닿은 폐 길이, 기준, 판정).
 
@@ -403,11 +416,28 @@ def render() -> None:
         st.markdown(EDUCATION_NOTE)
         st.markdown("\n".join(f"- {note}" for note in LIMITATION_NOTES))
 
-    _render_ai(image_id)
+    _render_ai(image_id, case.get("latest_ai_status"), actor_uid)
 
 
-def _render_ai(image_id: str) -> None:
-    """AI 촬영 점검 구역. 추론은 1~4초 걸리므로 버튼을 눌렀을 때만 실행하고 결과를 세션에 둔다."""
+def save_ai_result(image_id: str, result: dict, actor_uid: str) -> dict:
+    """AI 촬영 점검 결과를 저장하고, 화면에 보여 줄 저장 결과를 돌려준다 (계약 v2.10).
+
+    result는 run_ai_check()의 반환값이다. 저장하는 것은 check_capture 결과와 모델 정보뿐이다 (마스크 없음).
+    반환: {"saved": ai_check_id 또는 None, "save_error": 예외 또는 None}. 저장에 실패해도 예외를 올리지 않는다
+    (방금 실행한 결과는 화면에 그대로 보여 줘야 한다).
+    """
+    try:
+        ai_check_id = cases.save_ai_check(image_id, result["capture"], result["model"], actor_uid=actor_uid)
+    except Exception as err:   # 저장 실패 사유는 화면에서 style.show_app_error로 안내한다
+        return {"saved": None, "save_error": err}
+    return {"saved": ai_check_id, "save_error": None}
+
+
+def _render_ai(image_id: str, saved_status: str | None, actor_uid: str) -> None:
+    """AI 촬영 점검 구역. 추론은 1~4초 걸리므로 버튼을 눌렀을 때만 실행하고 결과를 세션에 둔다.
+
+    saved_status는 케이스에 저장된 최근 AI 점검 상태(latest_ai_status)다. 다시 실행하면 결과를 저장한다 (v2.10).
+    """
     st.divider()
     style.page_header("AI 촬영 점검", AI_INTRO)
     if not segment.is_available():
@@ -427,10 +457,22 @@ def _render_ai(image_id: str) -> None:
         except Exception as err:   # 추론 중 메모리 부족 같은 예상 못 한 오류도 traceback 대신 안내 문구로 보여 준다
             style.show_app_error(err)
             return
+        cache.update(save_ai_result(image_id, cache, actor_uid), notice=True)
         st.session_state["quality_ai_cache"] = cache
+    if cache and cache.get("saved"):       # 이 화면에서 방금 저장한 결과가 케이스의 최근 AI 점검이다
+        saved_status = cache["capture"]["status"]
+    st.markdown(f"저장된 최근 AI 촬영 점검 {saved_ai_badge(saved_status)} · 폐가 영상 밖으로 잘렸는지만 봅니다 "
+                "(흐림·밝기는 위의 화질 점검이 봅니다).", unsafe_allow_html=True)
     if not cache:
-        st.caption("버튼을 누르면 이 영상에 AI 모델을 실행합니다. 결과는 저장되지 않고 화면에서만 확인합니다.")
+        st.caption("버튼을 누르면 이 영상에 AI 모델을 다시 실행하고 결과를 저장합니다. "
+                   "저장하면 케이스 목록의 AI 촬영 점검 상태가 이 결과로 바뀝니다.")
         return
+    if cache.pop("notice", False):         # 저장 안내는 실행한 직후 한 번만 보여 준다
+        if cache.get("save_error"):
+            style.show_app_error(cache["save_error"])
+            st.warning("AI 촬영 점검 결과를 저장하지 못했습니다. 아래 결과는 화면에서만 확인할 수 있습니다.")
+        else:
+            st.success(f'AI 촬영 점검 결과를 저장했습니다 ({cache["saved"]}).')
 
     capture = cache["capture"]
     picture, info = st.columns(_IMAGE_INFO_COLUMNS, gap="large")
