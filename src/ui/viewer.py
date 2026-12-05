@@ -89,6 +89,20 @@ FULLSCREEN_NOTE = (
     "특정 부분을 실제 픽셀까지 보려면 왼쪽 '확대 배율'과 이동 슬라이더를 사용하세요."
 )
 
+#: 전체화면(⛶)에서 영상이 화면 높이를 꽉 채워 캡션이 잘리고 왼쪽에 붙는 것을 막는다.
+#: 표시용 빈 칸(.pacs-viewer-mark)이 든 영상 칸 안의 영상에만, 전체화면일 때(Streamlit이 object-fit을 붙일 때)만 적용한다.
+FULLSCREEN_STYLE = """<style>
+.element-container:has(.pacs-viewer-mark) { display: none; }
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-viewer-mark)
+  [data-testid="stFullScreenFrame"] > div:has(> [data-testid="stImage"] img[style*="object-fit"]) {
+  display: flex; justify-content: center; align-items: center; width: 100%;
+}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-viewer-mark)
+  [data-testid="stImage"] img[style*="object-fit"] {
+  max-height: calc(100vh - 160px) !important;
+}
+</style><span class="pacs-viewer-mark"></span>"""
+
 EDUCATION_NOTE = (
     "교육용 시연 기능입니다. 처리 결과는 보기 편하게 바꾼 영상일 뿐 원본을 대체하지 않으며, "
     "원본 파일은 덮어쓰지 않습니다. 화면에서 좋아 보인다고 진단 성능이 좋아졌다는 뜻은 아닙니다."
@@ -462,6 +476,7 @@ def render() -> None:
 
     # ── 오른쪽: 원본 / 처리 결과 나란히 ───────────────────────────────────────
     with images:
+        st.markdown(FULLSCREEN_STYLE, unsafe_allow_html=True)
         x0, y0, x1, y1 = window
         left, right = st.columns(2, gap="medium")  # 원본과 결과(또는 안내문)가 붙어 보이지 않게
         with left:

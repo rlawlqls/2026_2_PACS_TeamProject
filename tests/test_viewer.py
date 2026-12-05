@@ -768,3 +768,24 @@ def test_viewer_shows_high_resolution_image_and_fullscreen_note(shown_images, de
     assert "까지만 커집니다" not in viewer.FULLSCREEN_NOTE    # 고치기 전 한계 안내가 남아 있지 않다
     assert "전체화면" in viewer.FULLSCREEN_NOTE and "확대 배율" in viewer.FULLSCREEN_NOTE
     assert viewer.FULLSCREEN_NOTE in [c.value for c in dev_viewer.caption]
+
+
+def test_viewer_adds_fullscreen_style_only_for_its_own_images(dev_viewer):
+    style = viewer.FULLSCREEN_STYLE
+    assert viewer.FULLSCREEN_STYLE in [m.value for m in dev_viewer.markdown]
+    # 전체화면일 때만(Streamlit이 object-fit을 붙일 때) 뷰어 영상 칸 안의 영상에만 적용된다
+    assert 'img[style*="object-fit"]' in style and "max-height: calc(100vh - 160px)" in style
+    assert style.count(".pacs-viewer-mark") == 3                 # 숨기기 1 + 범위 지정 2
+    assert style.endswith('<span class="pacs-viewer-mark"></span>')  # 범위를 정하는 표시용 빈 칸
+
+
+def test_fullscreen_style_is_not_added_when_image_cannot_be_loaded(monkeypatch):
+    def missing(image_id):
+        raise NotFoundError("영상을 찾을 수 없습니다.")
+
+    monkeypatch.setattr(cases, "load_case", lambda case_id, *, actor_uid: {"case_id": case_id, "image_id": "img_x"})
+    monkeypatch.setattr(cases, "load_image", missing)
+    at = run_viewer()
+
+    assert not at.exception
+    assert viewer.FULLSCREEN_STYLE not in [m.value for m in at.markdown]   # 영상 칸이 없으면 스타일도 넣지 않는다
