@@ -10,12 +10,18 @@
    - AI 촬영 점검: `segment_chest` → `check_capture` (폐 잘림, 정면 흉부 X-ray 전용)
 3. 결과 표: 통과 / 확인 필요 / AI 점검 불가 / 읽기 실패 + 사유
 4. 표에서 고른 영상을 원본과 AI 윤곽선으로 나란히 본다
+5. [등록하기] (계약 v2.10·v2.11): 고른 **DICOM** 영상을 **이미 실행한 점검 결과 그대로** 케이스로 등록한다.
+   `save_case` → `save_quality_check` → `save_ai_check` 순서로 저장하고 점검은 다시 실행하지 않는다.
+   검사 정보는 DICOM 태그(`read_tags`)로 자동 입력하므로 여러 장을 한 번에 등록한다. 한 장이 실패해도
+   나머지는 계속한다. 같은 파일을 두 번 등록하면 `save_case`가 거절한다.
+   PNG·JPG는 검사 정보가 없어 여기서 등록하지 않고, 케이스 등록 화면에서 한 장씩 등록하라고 안내한다.
 
-이 화면은 점검만 한다. 케이스를 만들거나 결과를 저장하지 않으며, 등록은 영상 등록 화면에서 한다.
+[등록하기]를 누르지 않은 영상의 점검 결과는 저장하지 않는다.
 영상을 읽는 규칙은 등록(`save_case`)과 같게 맞췄다 (25MB 이하, 파일 내용으로 형식 판별, 16비트 PNG는 최댓값 기준).
 
 `check_one` 등 판정 함수는 Streamlit을 쓰지 않아 테스트에서 바로 부를 수 있다.
-`st.session_state` 키는 `batch_` 접두사만 쓴다. 목록으로 돌아갈 때만 화면 전환 키 `nav_screen`을 쓴다.
+`st.session_state` 키는 `batch_` 접두사만 쓴다. 화면을 옮길 때만 `nav_screen`을, 등록한 케이스를 열 때만
+탭이 함께 쓰는 `selected_case_id`·`selected_image_id`(§7)를 쓴다.
 """
 
 import hashlib
@@ -35,6 +41,7 @@ from src.errors import AppError, NotFoundError, ValidationError
 from src.models import MAX_UPLOAD_BYTES
 from src.quality.checker import REASON_LABELS, check_quality
 from src.quality.thresholds import DEFAULT_THRESHOLDS
+from src.services import cases
 from src.ui import style
 
 logger = logging.getLogger(__name__)
@@ -67,7 +74,16 @@ RESULT_NOTE = (
     "'AI 점검 불가'는 AI가 폐나 심장을 찾지 못한 영상입니다 (측면 영상 등 정면 흉부 X-ray가 아닐 수 있음). "
     "이때도 화질 점검은 실행됩니다. 교육용 기능이며 진단에 쓸 수 없습니다."
 )
-NOT_SAVED_NOTE = "이 화면의 점검 결과는 저장되지 않습니다. 케이스 등록은 영상 등록 화면에서 한 장씩 합니다."
+NOT_SAVED_NOTE = ("점검만으로는 아무것도 저장되지 않습니다. 점검한 뒤 DICOM 영상을 골라 [등록하기]를 누르면 "
+                  "케이스로 등록되고, 이미 실행한 점검 결과가 함께 저장됩니다.")
+#: 검사 종류 (§3.3, save_case가 받는 값)와 화면 표시
+EXAM_TYPES = ["X-ray", "CT", "MRI", "Other"]
+EXAM_LABELS = {"X-ray": "X-ray", "CT": "CT", "MRI": "MRI", "Other": "기타"}
+AI_EXAM_TYPE = "X-ray"   # AI 촬영 점검은 흉부 X-ray 전용이라, 다른 검사 종류로 등록하면 AI 결과는 저장하지 않는다
+STALE_REGISTER_NOTE = "올린 파일이 점검한 뒤에 바뀌어 등록할 수 없습니다. [점검 시작]으로 다시 점검해 주세요."
+#: PNG·JPG 줄의 안내 (계약 v2.11): 검사 정보를 장마다 입력받지 않도록, 일괄 점검에서는 DICOM만 등록한다
+NOT_DICOM_NOTE = ("PNG·JPG 영상은 여기서 등록하지 않습니다. 검사 정보가 없어서, 케이스 목록의 "
+                  "[케이스 등록]에서 한 장씩 등록해 주세요.")
 AI_OFF_NOTE = ("AI 모델 라이브러리(torch, torchxrayvision)가 설치되어 있지 않아 화질 점검만 실행합니다. "
                "폐 잘림은 확인하지 않습니다.")
 AI_OFF_TEXT = "실행 안 함"
@@ -149,6 +165,9 @@ def check_one(data: bytes, use_ai: bool = True) -> dict:
         {
             "status": "pass" | "review" | "unavailable" | "error",
             "quality_reasons": ["possibly_blurry"],       # check_quality의 사유 코드
+            "quality": {...} 또는 None,                   # check_quality 결과 전체 (등록할 때 그대로 저장)
+            "dicom": True,                                # DICOM 파일인지 (일괄 점검에서는 DICOM만 등록한다)
+            "model": {...} 또는 None,                     # segment_chest 결과의 'model' (등록할 때 그대로 저장)
             "capture": {...} 또는 None,                   # check_capture 결과. AI를 실행하지 않았으면 None
             "ai_error": "" 또는 AI를 실행하지 못한 사유,  # 모델을 불러오지 못한 경우 (화질 점검 결과는 남긴다)
             "error": "" 또는 읽기 실패 사유,
@@ -157,12 +176,14 @@ def check_one(data: bytes, use_ai: bool = True) -> dict:
             "overlay": JPEG bytes 또는 None,              # AI 윤곽선을 그린 영상 (줄인 것)
         }
     """
-    row = {"status": ERROR, "quality_reasons": [], "capture": None, "ai_error": "", "error": "", "size": "",
-           "preview": None, "overlay": None}
+    row = {"status": ERROR, "quality_reasons": [], "quality": None, "capture": None, "model": None, "dicom": False,
+           "ai_error": "", "error": "", "size": "", "preview": None, "overlay": None}
     try:
+        row["dicom"] = isinstance(data, (bytes, bytearray)) and dicom_io.is_dicom(bytes(data))
         gray = decode_gray(data)
         row["size"] = f"{gray.shape[1]}×{gray.shape[0]}"
-        row["quality_reasons"] = list(check_quality(gray, DEFAULT_THRESHOLDS)["reasons"])
+        row["quality"] = check_quality(gray, DEFAULT_THRESHOLDS)
+        row["quality_reasons"] = list(row["quality"]["reasons"])
         row["preview"] = _to_jpeg(gray)
         if use_ai:
             try:
@@ -171,6 +192,7 @@ def check_one(data: bytes, use_ai: bool = True) -> dict:
                 row["ai_error"] = str(err)
             else:
                 row["capture"] = segment.check_capture(result)
+                row["model"] = dict(result["model"])
                 row["overlay"] = _to_jpeg(segment.draw_overlay(gray, result["masks"]))
     except AppError as err:
         row.update(status=ERROR, error=str(err) or "영상을 점검하지 못했습니다.")
@@ -244,6 +266,84 @@ def upload_signature(files: list, cache: dict | None = None) -> list[tuple[str, 
     return signature
 
 
+def dicom_metadata(data: bytes, registered_by: str) -> dict:
+    """DICOM 태그로 케이스 등록 정보를 만든다 (계약 v2.11: 일괄 점검에서는 검사 정보를 `read_tags`로 자동 입력).
+
+    DICOM이 아니면 ValidationError (PNG·JPG는 케이스 등록 화면에서 등록한다). 태그를 읽지 못해도 ValidationError.
+    """
+    if not dicom_io.is_dicom(data):
+        raise ValidationError(NOT_DICOM_NOTE)
+    tags = dicom_io.read_tags(data)
+    exam_type = tags.get("exam_type")
+    return {"case_label": tags.get("case_label") or "", "exam_type": exam_type if exam_type in EXAM_TYPES else "Other",
+            "description": tags.get("description") or "", "registered_by": registered_by}
+
+
+def register_checked(metadata: dict, data: bytes, row: dict) -> dict:
+    """점검을 마친 영상 1장을 케이스로 등록하고, 이미 실행한 점검 결과를 그대로 저장한다 (계약 v2.10).
+
+    순서: save_case → save_quality_check → save_ai_check. 점검과 AI는 **다시 실행하지 않는다.**
+    row는 check_one()의 반환값이다. 등록 자체가 실패하면(중복 파일, 권한 없음 등) AppError를 그대로 올린다.
+    점검 결과 저장이 실패해도 등록은 유지하고 notes에 안내만 남긴다 (영상 등록 화면과 같은 규칙).
+    AI 결과는 검사 종류가 X-ray일 때만 저장한다 (AI 촬영 점검은 흉부 X-ray 전용).
+
+    반환: {"case_id", "image_id", "case_label", "quality_saved": bool, "ai_saved": bool, "notes": [안내 문장]}
+    """
+    case_id, image_id = cases.save_case(metadata, data)
+    outcome = {"case_id": case_id, "image_id": image_id, "case_label": str(metadata.get("case_label") or "").strip(),
+               "quality_saved": False, "ai_saved": False, "notes": []}
+
+    def save(label: str, call) -> bool:
+        try:
+            call()
+        except AppError as err:
+            outcome["notes"].append(f"{label} 결과를 저장하지 못했습니다: {err}")
+        except Exception:
+            logger.exception("일괄 점검 등록 중 %s 결과 저장 실패", label)
+            outcome["notes"].append(f"{label} 결과를 저장하는 중 예상하지 못한 오류가 발생했습니다.")
+        else:
+            return True
+        return False
+
+    if row.get("quality"):   # actor_uid=None: 사람이 누른 재점검이 아니라 등록에 딸린 시스템 점검 결과
+        outcome["quality_saved"] = save("화질 점검", lambda: cases.save_quality_check(image_id, row["quality"], actor_uid=None))
+    if not row.get("capture"):
+        outcome["notes"].append("AI 촬영 점검을 실행하지 않은 영상이라 AI 결과는 저장하지 않았습니다.")
+    elif metadata.get("exam_type") != AI_EXAM_TYPE:
+        outcome["notes"].append("AI 촬영 점검은 흉부 X-ray만 대상이라, 이 검사 종류에는 AI 결과를 저장하지 않았습니다.")
+    else:
+        outcome["ai_saved"] = save("AI 촬영 점검",
+                                   lambda: cases.save_ai_check(image_id, row["capture"], row.get("model") or {}, actor_uid=None))
+    return outcome
+
+
+def register_many(items: list, registered_by: str) -> list[dict]:
+    """고른 DICOM 영상 여러 장을 차례로 등록한다. 한 장이 실패해도 나머지는 계속한다 (계약 v2.11).
+
+    items: [(row, 파일)] — row는 check_one()의 결과(번호·이름·digest 포함), 파일은 getvalue()로 내용을 읽는 객체.
+    내용은 한 장씩 읽는다. 내용이 같은 파일이 두 번 들어 있으면 한 번만 등록한다.
+    반환: 장마다 {"number", "name", "digest", "ok": bool, "error": 실패 사유 또는 "",
+                  + 성공하면 register_checked()의 결과(case_id, image_id, case_label, notes ...)}
+    """
+    outcomes, seen = [], set()
+    for row, item in items:
+        base = {"number": row.get("number"), "name": row.get("name", ""), "digest": row.get("digest"), "ok": False, "error": ""}
+        if base["digest"] in seen:
+            continue
+        seen.add(base["digest"])
+        try:
+            data = item.getvalue()
+            outcome = register_checked(dicom_metadata(data, registered_by), data, row)
+        except AppError as err:          # 중복 파일, 태그 없음, 권한 없음 등: 이 장만 등록되지 않는다
+            outcomes.append({**base, "error": str(err) or "등록하지 못했습니다."})
+        except Exception:
+            logger.exception("일괄 점검 등록 중 예상하지 못한 오류")
+            outcomes.append({**base, "error": "예상하지 못한 오류로 등록하지 못했습니다."})
+        else:
+            outcomes.append({**base, **outcome, "ok": True})
+    return outcomes
+
+
 def status_badge(status: str) -> str:
     label, color = STATUS_LABELS.get(status, (str(status), "gray"))
     return f'<span class="pacs-badge {color}">{html.escape(label)}</span>'
@@ -270,7 +370,7 @@ def _run_checks(files: list, use_ai: bool, signature: list[tuple[str, str]]) -> 
     for number, (item, (name, digest)) in enumerate(zip(files, signature), start=1):
         if digest not in done:
             done[digest] = check_one(item.getvalue(), use_ai=use_ai)
-        rows.append({"number": number, "name": name, **done[digest]})
+        rows.append({"number": number, "name": name, "digest": digest, **done[digest]})
         progress.progress(number / len(files), text=f"점검 중입니다 ({number}/{len(files)})")
     progress.empty()
     st.session_state["batch_results"] = {
@@ -281,7 +381,75 @@ def _run_checks(files: list, use_ai: bool, signature: list[tuple[str, str]]) -> 
     }
 
 
-def _show_results(results: dict) -> None:
+def _open_case(case_id: str, image_id: str) -> None:
+    """등록한 케이스를 케이스 화면에서 연다 (탭이 함께 쓰는 선택 키, §7)."""
+    st.session_state["selected_case_id"] = case_id
+    st.session_state["selected_image_id"] = image_id
+    st.session_state["nav_screen"] = "case"
+
+
+def _row_label(row: dict) -> str:
+    return f'{row["number"]}. {row["name"]} ({STATUS_LABELS[row["status"]][0]})'
+
+
+def _register_picked(eligible: list[dict], labels: list[str], uploads: dict, registered_by: str) -> None:
+    """[등록하기] 버튼의 on_click 콜백. 누른 그 한 번만 실행된다.
+
+    버튼 값으로 등록한 뒤 화면을 다시 그리면, 다시 그리는 동안에도 버튼이 눌린 것으로 남아 남은 영상까지
+    이어서 등록됐다 (자동 점검 탭의 저장 버튼과 같은 문제, #46). 결과 안내는 다음 화면에서 한 번 보여 준다.
+    """
+    picked = st.session_state.get("batch_reg_pick") or []
+    chosen = [(row, uploads[row["digest"]]) for row, label in zip(eligible, labels) if label in picked]
+    outcomes = register_many(chosen, registered_by)
+    st.session_state.setdefault("batch_registered", {}).update({o["digest"]: o for o in outcomes if o["ok"]})
+    st.session_state["batch_reg_last"] = outcomes
+
+
+def _render_register(rows: list[dict], uploads: dict, user: dict) -> None:
+    """[등록하기] 구역 (계약 v2.10·v2.11). uploads는 지금 올라와 있는 파일 {내용의 SHA-256: 파일}이다.
+
+    DICOM 줄만 고를 수 있다. 검사 정보는 태그로 자동 입력하므로 입력칸 없이 여러 장을 한 번에 등록한다.
+    """
+    st.markdown("**케이스로 등록하기 (DICOM)**")
+    registered = st.session_state.setdefault("batch_registered", {})
+    last = st.session_state.pop("batch_reg_last", None)        # 방금 누른 [등록하기]의 결과는 한 번만 보여 준다
+    if last:
+        done = [o for o in last if o["ok"]]
+        if done:
+            st.success(f"{len(done)}장을 케이스로 등록했습니다. 점검 결과도 함께 저장했습니다: "
+                       + ", ".join(f'{o["name"]} → {o["case_label"]}' for o in done))
+        for outcome in last:
+            for note in outcome.get("notes", []):
+                st.info(f'{outcome["name"]}: {note}')
+            if not outcome["ok"]:
+                st.warning(f'{outcome["name"]}: 등록하지 못했습니다. {outcome["error"]}')
+
+    readable = [row for row in rows if row["status"] != ERROR]
+    if any(not row.get("dicom") for row in readable):
+        st.info(NOT_DICOM_NOTE)
+    candidates = [row for row in readable if row.get("dicom") and row.get("digest") not in registered]
+    eligible = [row for row in candidates if row.get("digest") in uploads]
+    if candidates and not eligible:
+        st.info(STALE_REGISTER_NOTE)
+    already = [row for row in readable if row.get("digest") in registered]
+    if already:
+        st.caption("이미 등록한 영상: " + ", ".join(
+            f'{row["name"]} → {registered[row["digest"]]["case_label"]}' for row in already))
+    if not eligible:
+        return
+
+    labels = [_row_label(row) for row in eligible]
+    if st.session_state.get("batch_reg_options") != labels:    # 고를 수 있는 영상이 바뀌면 전부 고른 상태로 시작한다
+        st.session_state["batch_reg_options"] = labels
+        st.session_state["batch_reg_pick"] = labels
+    picked = st.multiselect("등록할 DICOM 영상", labels, key="batch_reg_pick")
+    st.caption("케이스 표시명·검사 종류·검사 설명은 DICOM 태그에서 읽어 자동으로 채웁니다. 위에서 실행한 화질 점검과 "
+               "AI 촬영 점검 결과를 그대로 저장합니다 (다시 실행하지 않습니다).")
+    st.button(f"선택한 {len(picked)}장 등록하기", type="primary", key="batch_reg_submit", disabled=not picked,
+              on_click=_register_picked, args=(eligible, labels, uploads, user.get("uid", "")))
+
+
+def _show_results(results: dict, uploads: dict, user: dict) -> None:
     rows = results["rows"]
     counts = count_by_status(rows)
     for col, (status, (label, _)) in zip(st.columns(len(STATUS_LABELS)), STATUS_LABELS.items()):
@@ -296,12 +464,13 @@ def _show_results(results: dict) -> None:
         st.success("확인 필요로 나온 영상이 없습니다.")
         return
     st.markdown(results_table_markdown(shown))
+    _render_register(rows, uploads, user)
 
     viewable = [row for row in shown if row["status"] != ERROR]
     if not viewable:
         return
     st.markdown("**영상 열어 보기**")
-    labels = [f'{row["number"]}. {row["name"]} ({STATUS_LABELS[row["status"]][0]})' for row in viewable]
+    labels = [_row_label(row) for row in viewable]
     picked = st.selectbox("영상 선택", labels, key="batch_pick")
     row = viewable[labels.index(picked)] if picked in labels else viewable[0]
     left, right = st.columns(2)
@@ -311,6 +480,10 @@ def _show_results(results: dict) -> None:
                                             "영상의 오른쪽이 환자의 왼쪽)", width=DISPLAY_WIDTH)
     st.markdown(f'결과 {status_badge(row["status"])} · 화질 점검: {html.escape(quality_text(row))} · '
                 f'AI 촬영 점검: {html.escape(capture_text(row))}', unsafe_allow_html=True)
+    done = st.session_state.get("batch_registered", {}).get(row.get("digest"))
+    if done:                       # 등록한 영상이면 그 케이스를 바로 열 수 있다
+        st.caption(f'"{done["case_label"]}" 케이스로 등록한 영상입니다.')
+        st.button("이 케이스 열기", key="batch_reg_open", on_click=_open_case, args=(done["case_id"], done["image_id"]))
 
 
 def render() -> None:
@@ -345,4 +518,6 @@ def render() -> None:
         return
     if results["signature"] != signature:   # 이름이 같아도 내용이 다르면 바뀐 것으로 본다
         st.info("올린 파일이 바뀌었습니다. 아래는 이전에 점검한 결과입니다. [점검 시작]을 누르면 다시 점검합니다.")
-    _show_results(results)
+    # 등록할 때 쓸 파일: 점검한 내용(SHA-256)과 같은 파일이 지금도 올라와 있을 때만 등록할 수 있다
+    uploads = {digest: item for item, (_name, digest) in zip(files, signature)}
+    _show_results(results, uploads, user)
