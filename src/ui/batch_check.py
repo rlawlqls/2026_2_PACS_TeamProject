@@ -39,7 +39,8 @@ from src import dicom_io
 from src.ai import segment
 from src.errors import AppError, NotFoundError, ValidationError
 from src.models import MAX_UPLOAD_BYTES
-from src.quality.checker import REASON_LABELS, check_quality
+from src.quality.checker import (LOW_CONTRAST, POSSIBLY_BLURRY, REASON_LABELS, TOO_BRIGHT, TOO_DARK,
+                                 check_quality)
 from src.quality.thresholds import DEFAULT_THRESHOLDS
 from src.services import cases
 from src.ui import style
@@ -125,6 +126,8 @@ LAYOUT_CSS = (
     ' [data-testid="stImage"] { box-sizing: border-box; max-width: 100%; }'
     f' {_IMAGE_COLUMN} {_NOT_FULLSCREEN} [data-testid="stImage"] img,'
     f' {_IMAGE_COLUMN} {_NOT_FULLSCREEN} [data-testid="stImageCaption"] {{ width: 100% !important; }}'
+    f" {_INFO_COLUMN} table {{ margin-bottom: 1rem; }}"
+    f" {_INFO_COLUMN} td:last-child {{ white-space: nowrap; }}"      # 좁은 칸에서도 판정은 한 줄로 읽는다
     ' div[data-testid="element-container"]:has(span.pacs-batch-image-col) { display: none; }'
     f" {_IMAGE_COLUMN} {_FULLSCREEN} > div {{ justify-content: center; }}"
     "</style>"
@@ -259,6 +262,31 @@ def capture_text(row: dict) -> str:
     if row["capture"] is None:
         return row.get("ai_error") or AI_OFF_TEXT
     return " ".join(row["capture"]["reasons"]) or CAPTURE_OK_TEXT
+
+
+def metrics_table_markdown(quality: dict) -> str:
+    """check_quality 결과 → 측정값 markdown 표 (지표, 측정값, 기준, 판정).
+
+    판정은 다시 계산하지 않고 quality["reasons"]에서 가져온다. 그래서 표의 판정은 check_quality의 결론과 같다.
+    """
+    metrics, limits, reasons = quality["metrics"], quality["thresholds"], quality["reasons"]
+
+    def verdict(*codes: str) -> str:
+        hit = [REASON_LABELS.get(code, code) for code in codes if code in reasons]
+        return "⚠️ " + ", ".join(hit) if hit else "기준 안"
+
+    table = [
+        ("밝기 평균", metrics["brightness_mean"],
+         f'{limits["brightness_min"]:.1f} 이상, {limits["brightness_max"]:.1f} 이하', verdict(TOO_DARK, TOO_BRIGHT)),
+        ("대비 (밝기 표준편차)", metrics["contrast_std"],
+         f'{limits["contrast_std_min"]:.1f} 이상', verdict(LOW_CONTRAST)),
+        ("선명도 (Laplacian 분산)", metrics["laplacian_variance"],
+         f'{limits["laplacian_var_min"]:.1f} 이상', verdict(POSSIBLY_BLURRY)),
+    ]
+    lines = ["| 지표 | 측정값 | 기준 | 판정 |", "|---|---:|---|---|"]
+    for name, value, criterion, result in table:
+        lines.append("| " + " | ".join(html.escape(cell) for cell in (name, f"{value:.1f}", criterion, result)) + " |")
+    return "\n".join(lines)
 
 
 def count_by_status(rows: list[dict]) -> dict:
@@ -537,8 +565,23 @@ def _render_detail(row: dict) -> None:
     with info:
         st.markdown(f'**{html.escape(_row_title(row))}** · 결과 {status_badge(row["status"])}', unsafe_allow_html=True)
         st.caption(f'영상 크기 {row["size"]}px')
-        st.markdown(f"화질 점검: {html.escape(quality_text(row))}")
-        st.markdown(f"AI 촬영 점검: {html.escape(capture_text(row))}")
+
+        st.markdown("**화질 점검**")
+        if row["quality_reasons"]:
+            st.warning(quality_text(row))
+        else:
+            st.success(QUALITY_OK_TEXT)
+        if row["quality"]:
+            st.markdown(metrics_table_markdown(row["quality"]))
+
+        st.markdown("**AI 촬영 점검**")
+        capture_status = row["capture"]["status"] if row["capture"] else None
+        if capture_status == segment.CAPTURE_PASS:
+            st.success(CAPTURE_OK_TEXT)
+        elif capture_status == segment.CAPTURE_REVIEW:
+            st.warning(capture_text(row))
+        else:                          # AI가 폐·심장을 찾지 못했거나, 실행하지 않았거나, 모델을 불러오지 못했다
+            st.info(capture_text(row))
         if row["overlay"]:
             st.caption(OVERLAY_LEGEND)
 
