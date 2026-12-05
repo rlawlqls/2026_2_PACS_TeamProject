@@ -530,6 +530,27 @@ def test_screen_shows_file_name_as_typed_in_result_title(uploads, sample_png):
     assert "<b>" not in title and "_a_" not in title and "*b*" not in title
 
 
+def test_check_one_keeps_preview_large_enough_for_fullscreen(fake_model):
+    """전체화면(⛶)은 영상을 세션에 둔 크기까지만 키운다. 큰 영상은 긴 변 PREVIEW_SIDE로 줄이고 작은 영상은 늘리지 않는다."""
+    assert bc.PREVIEW_SIDE >= 1024
+    big = np.tile(np.linspace(30, 220, 2000, dtype=np.uint8), (1500, 1))        # 가로 2000 × 세로 1500
+    row = bc.check_one(png(big))
+    for key in ("preview", "overlay"):
+        shown = cv2.imdecode(np.frombuffer(row[key], np.uint8), cv2.IMREAD_UNCHANGED)
+        assert shown.shape[:2] == (round(1500 * bc.PREVIEW_SIDE / 2000), bc.PREVIEW_SIDE)
+    assert row["size"] == "2000×1500"                                           # 화면에 쓰는 크기는 원래 크기
+    assert len(row["preview"]) + len(row["overlay"]) < 1024 * 1024              # 한 장에 1MB를 넘지 않는다 (20장을 세션에 둔다)
+
+
+def test_layout_css_shows_fullscreen_picture_centered_with_room_for_caption():
+    css = bc.LAYOUT_CSS
+    rule = next(part for part in css.split("}") if "max-height" in part)
+    assert rule.strip().startswith(f"{bc._IMAGE_COLUMN} {bc._FULLSCREEN} img ")  # 표시가 든 칸의 전체화면 영상에만
+    assert f"max-height: calc(100vh - {bc.FULLSCREEN_MARGIN}px) !important" in rule   # Streamlit이 직접 적은 높이를 덮는다
+    assert bc.FULLSCREEN_MARGIN >= 64                                           # 영상 틀 여백 16px + 캡션 한 줄
+    assert f"{bc._IMAGE_COLUMN} {bc._FULLSCREEN} > div {{ justify-content: center; }}" in css
+
+
 def test_layout_css_only_touches_marked_picture_row():
     css = bc.LAYOUT_CSS
     assert f"flex: 0 1 {bc.DISPLAY_WIDTH}px" in css                             # 영상 칸은 이 너비까지만 커진다
