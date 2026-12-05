@@ -63,7 +63,11 @@ DEFAULT_PARAMS = {
 
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 1.0, 8.0, 0.5
 PAN_CENTER = 50             # 이동 슬라이더 값(%) — 50이 가운데
-DISPLAY_SIDE = 720          # 화면에 그리는 영상의 긴 변(px). 통계·처리는 원본 해상도로 한다
+#: 화면에 그리는 영상 긴 변의 상한(px). 통계·처리는 원본 해상도로 한다.
+#: 전체화면(⛶)은 영상을 원래 픽셀 크기까지만 키우므로 720이면 화면의 절반도 못 채웠다 (H1).
+#: Streamlit 1.32는 폭이 1460px(MAXIMUM_CONTENT_WIDTH)을 넘는 영상을 다시 줄이므로 그보다 작게 둔다.
+DISPLAY_SIDE = 1440
+ROI_LINE_PER_SIDE = 360     # ROI 선 두께 = 화면 긴 변 / 이 값 (최소 2px). 해상도가 달라도 같은 굵기로 보인다
 ROI_COLOR = (255, 176, 32)  # 영상 위 ROI 사각형 색 (RGB, 주황)
 
 _GAUSSIAN_KERNELS = [3, 5, 7, 9, 11, 13, 15]
@@ -78,11 +82,10 @@ GAUSSIAN_SIGMA_HELP = (
     "kernel이 커도 sigma가 작으면 거의 흐려지지 않습니다."
 )
 
-#: 영상 오른쪽 위 전체화면(⛶) 버튼은 화면용 영상을 원래 크기(긴 변 DISPLAY_SIDE)로만 보여 준다.
-#: 해상도를 올리면 설정을 바꿀 때마다 영상 두 장을 다시 만드는 시간이 늘어나므로, 크게 보는 방법을 안내한다.
+#: 전체화면(⛶)은 화면용 영상을 화면 높이에 맞춰 보여 준다 (화면용 영상의 긴 변은 최대 DISPLAY_SIDE).
 FULLSCREEN_NOTE = (
-    f"영상 오른쪽 위 전체화면(⛶)에서는 긴 변 {DISPLAY_SIDE}px까지만 커집니다. "
-    "더 크게, 실제 픽셀까지 보려면 왼쪽 '확대 배율'과 이동 슬라이더를 사용하세요."
+    "영상 오른쪽 위 전체화면(⛶)을 누르면 화면 높이에 맞춰 크게 볼 수 있습니다. "
+    "특정 부분을 실제 픽셀까지 보려면 왼쪽 '확대 배율'과 이동 슬라이더를 사용하세요."
 )
 
 EDUCATION_NOTE = (
@@ -154,20 +157,35 @@ def view_window(shape: tuple[int, int], zoom: float = 1.0,
     return x0, y0, x0 + win_w, y0 + win_h
 
 
+def display_size(crop_w: int, crop_h: int, display_side: int = DISPLAY_SIDE) -> tuple[int, int]:
+    """잘린 영역 (가로, 세로)를 화면에 그릴 크기 (가로, 세로)로 바꾼다. 긴 변은 display_side 이하.
+
+    긴 변이 display_side보다 작으면 **정수배**로만 키운다: 모든 원본 픽셀이 같은 크기의 네모로
+    보이고, 긴 변은 display_side의 절반보다 크다. 더 크면 긴 변을 display_side에 맞춰 줄인다.
+    가로세로 비는 유지하고(줄일 때는 반올림), 짧은 변도 최소 1픽셀이다.
+    """
+    crop_w, crop_h, display_side = max(1, int(crop_w)), max(1, int(crop_h)), max(1, int(display_side))
+    long_side = max(crop_w, crop_h)
+    if long_side <= display_side:
+        factor = display_side // long_side
+        return crop_w * factor, crop_h * factor
+    scale = display_side / long_side
+    return max(1, round(crop_w * scale)), max(1, round(crop_h * scale))
+
+
 def render_view(gray: np.ndarray, window: tuple[int, int, int, int],
                 roi: dict | None = None, display_side: int = DISPLAY_SIDE) -> np.ndarray:
     """보이는 범위를 잘라 화면용 RGB 영상으로 만들고, ROI가 있으면 사각형을 그린다.
 
-    입력 영상은 바꾸지 않는다. 긴 변을 display_side에 맞추며, 확대할 때는 픽셀을 섞지 않고
-    (INTER_NEAREST) 실제 픽셀이 그대로 보이게 한다. ROI는 원본 좌표 dict이고, 보이는 범위
-    밖에 있으면 그리지 않는다.
+    입력 영상은 바꾸지 않는다. 크기는 display_size를 따른다: 확대할 때는 정수배로 키우고 픽셀을
+    섞지 않아(INTER_NEAREST) 실제 픽셀이 그대로 보이고, 줄일 때는 INTER_AREA를 쓴다. ROI는
+    원본 좌표 dict이고, 보이는 범위 밖에 있으면 그리지 않는다.
     """
     x0, y0, x1, y1 = window
     crop = gray[y0:y1, x0:x1]
     crop_h, crop_w = crop.shape
-    scale = display_side / max(crop_h, crop_w)
-    out_w, out_h = max(1, round(crop_w * scale)), max(1, round(crop_h * scale))
-    interpolation = cv2.INTER_NEAREST if scale >= 1 else cv2.INTER_AREA
+    out_w, out_h = display_size(crop_w, crop_h, display_side)
+    interpolation = cv2.INTER_NEAREST if out_w >= crop_w and out_h >= crop_h else cv2.INTER_AREA
     view = cv2.cvtColor(cv2.resize(crop, (out_w, out_h), interpolation=interpolation), cv2.COLOR_GRAY2RGB)
 
     if roi is not None:
@@ -177,10 +195,13 @@ def render_view(gray: np.ndarray, window: tuple[int, int, int, int],
             sx, sy = out_w / crop_w, out_h / crop_h
             pt1 = (round((left - x0) * sx), round((top - y0) * sy))
             pt2 = (round((right - x0) * sx) - 1, round((bottom - y0) * sy) - 1)
-            # 두께 2를 한 번에 그리면 선이 ROI 바깥으로 번지므로, 1픽셀 선을 안쪽으로 두 겹 그린다.
-            cv2.rectangle(view, pt1, pt2, ROI_COLOR, thickness=1)
-            if pt2[0] - pt1[0] >= 2 and pt2[1] - pt1[1] >= 2:
-                cv2.rectangle(view, (pt1[0] + 1, pt1[1] + 1), (pt2[0] - 1, pt2[1] - 1), ROI_COLOR, thickness=1)
+            # 두꺼운 선을 한 번에 그리면 ROI 바깥으로 번지므로, 1픽셀 선을 안쪽으로 겹쳐 그린다.
+            # 화면 해상도가 커지면 열 너비로 줄여 보일 때 선이 가늘어지므로 겹 수를 해상도에 맞춘다.
+            for inset in range(max(2, round(max(out_w, out_h) / ROI_LINE_PER_SIDE))):
+                if inset and (pt2[0] - pt1[0] < 2 * inset or pt2[1] - pt1[1] < 2 * inset):
+                    break
+                cv2.rectangle(view, (pt1[0] + inset, pt1[1] + inset), (pt2[0] - inset, pt2[1] - inset),
+                              ROI_COLOR, thickness=1)
     return view
 
 

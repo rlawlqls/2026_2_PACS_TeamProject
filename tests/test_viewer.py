@@ -101,10 +101,10 @@ def test_render_view_returns_rgb_with_long_side_and_keeps_input(samples):
     gray = samples["normal"].copy()
     original = gray.copy()
 
-    view = viewer.render_view(gray, viewer.view_window(gray.shape, 2.0), display_side=300)
+    view = viewer.render_view(gray, viewer.view_window(gray.shape, 2.0), display_side=384)   # 128px의 3배
 
     assert view.dtype == np.uint8 and view.ndim == 3 and view.shape[2] == 3
-    assert max(view.shape[:2]) == 300
+    assert max(view.shape[:2]) == 384
     np.testing.assert_array_equal(gray, original)
 
 
@@ -340,6 +340,92 @@ def test_viewer_zoom_pan_and_reset(dev_viewer):
     assert "표시 범위: x 0–255, y 0–255 (배율 1.0×)" in _texts(at)
 
 
+# ---------------------------------------------------------------------------
+# 확대 배율·이동 값이 화면 영상까지 전달되는지 (회귀 테스트, shown_images는 파일 아래쪽에 있다)
+# ---------------------------------------------------------------------------
+
+def test_viewer_zoom_and_pan_change_shown_image_and_range_caption(shown_images, dev_viewer):
+    at = dev_viewer
+    gray = at.session_state["viewer_cache"]["gray"]
+    whole = shown_images[-1]
+    assert "표시 범위: x 0–255, y 0–255 (배율 1.0×)" in _texts(at)
+    assert whole.shape == (1280, 1280, 3) and _has_roi_color(whole)
+
+    at.slider(key="viewer_zoom").set_value(4.0).run()
+
+    zoomed = shown_images[-1]
+    factor = zoomed.shape[0] // 64
+    assert "표시 범위: x 96–159, y 96–159 (배율 4.0×)" in _texts(at)
+    assert zoomed.shape == (64 * factor, 64 * factor, 3)
+    # ROI(64~191)의 변이 범위 밖이라 사각형이 없고, 원본 픽셀이 그대로 보인다.
+    np.testing.assert_array_equal(zoomed[::factor, ::factor, 0], gray[96:160, 96:160])
+
+    at.slider(key="viewer_pan_x").set_value(0).run()
+
+    assert "표시 범위: x 0–63, y 96–159 (배율 4.0×)" in _texts(at)
+    np.testing.assert_array_equal(shown_images[-1][::factor, ::factor, 0], gray[96:160, 0:64])
+
+
+def test_viewer_keeps_zoom_and_pan_when_roi_algorithm_or_result_changes(shown_images, dev_viewer):
+    at = dev_viewer
+    gray = at.session_state["viewer_cache"]["gray"]
+    at.slider(key="viewer_zoom").set_value(4.0).run()
+    at.slider(key="viewer_pan_x").set_value(0).run()
+    at.slider(key="viewer_pan_y").set_value(80).run()
+    window = (0, 154, 64, 218)
+    roi = {"x": 10, "y": 64, "width": 128, "height": 128}
+
+    steps = {
+        "ROI 변경": lambda: at.number_input(key="roi_x").set_value(10),
+        "알고리즘 변경": lambda: at.selectbox(key="viewer_algorithm").set_value(viewer.ALGORITHM_LABELS["median"]),
+        "처리 적용": lambda: at.button(key="viewer_apply").click(),
+        "다시 그리기": lambda: at,
+    }
+    for name, action in steps.items():
+        shown_images.clear()
+        action().run()
+
+        assert not at.exception, name
+        assert at.slider(key="viewer_zoom").value == 4.0, name
+        assert (at.slider(key="viewer_pan_x").value, at.slider(key="viewer_pan_y").value) == (0, 80), name
+        assert "표시 범위: x 0–63, y 154–217 (배율 4.0×)" in _texts(at), name
+        np.testing.assert_array_equal(shown_images[0], viewer.render_view(gray, window, roi), err_msg=name)
+
+    result = at.session_state["viewer_result"]["gray"]         # 결과에도 같은 범위가 적용된다
+    assert len(shown_images) == 2
+    np.testing.assert_array_equal(shown_images[1], viewer.render_view(result, window, roi))
+
+
+def test_viewer_reset_view_restores_sliders_and_shown_image(shown_images, dev_viewer):
+    at = dev_viewer
+    whole = shown_images[-1]
+    at.slider(key="viewer_zoom").set_value(8.0).run()
+    at.slider(key="viewer_pan_x").set_value(100).run()
+    at.slider(key="viewer_pan_y").set_value(0).run()
+    assert shown_images[-1].shape != whole.shape or not np.array_equal(shown_images[-1], whole)
+
+    at.button(key="viewer_reset_view").click().run()
+
+    assert at.slider(key="viewer_zoom").value == 1.0
+    assert (at.slider(key="viewer_pan_x").value, at.slider(key="viewer_pan_y").value) == (50, 50)
+    assert "표시 범위: x 0–255, y 0–255 (배율 1.0×)" in _texts(at)
+    np.testing.assert_array_equal(shown_images[-1], whole)
+
+
+def test_viewer_keeps_zoom_and_hides_rectangle_when_roi_is_invalid(shown_images, dev_viewer):
+    at = dev_viewer
+    at.slider(key="viewer_zoom").set_value(2.0).run()
+    assert _has_roi_color(shown_images[-1])                   # 2배: 범위 64~191이 ROI와 같다
+
+    at.number_input(key="roi_x").set_value(200).run()         # 200 + 128 > 256
+
+    assert not at.exception
+    assert any("ROI가 영상 범위를 벗어났습니다" in e.value for e in at.error)
+    assert at.slider(key="viewer_zoom").value == 2.0
+    assert "표시 범위: x 64–191, y 64–191 (배율 2.0×)" in _texts(at)
+    assert not _has_roi_color(shown_images[-1])               # 잘못된 ROI는 그리지 않는다
+
+
 def test_viewer_shows_error_for_roi_outside_image_and_reset_recovers(dev_viewer):
     at = dev_viewer
     at.number_input(key="roi_x").set_value(200).run()      # 200 + 128 > 256
@@ -566,10 +652,119 @@ def test_viewer_shows_gaussian_notice_for_large_kernel(dev_viewer):
 
 
 # ---------------------------------------------------------------------------
-# 전체화면 안내 (#69)
+# 화면용 영상 해상도: 전체화면에서도 크고 선명하게 (#69 안내문을 실제 수정으로 바꿈)
 # ---------------------------------------------------------------------------
 
-def test_viewer_tells_how_to_see_image_larger_than_fullscreen(dev_viewer):
-    assert f"{viewer.DISPLAY_SIDE}px" in viewer.FULLSCREEN_NOTE
-    assert "확대 배율" in viewer.FULLSCREEN_NOTE
+@pytest.fixture
+def shown_images(monkeypatch):
+    """st.image에 넘어간 배열을 그린 순서대로 모은다 (AppTest는 같은 프로세스에서 탭을 실행한다).
+
+    dev_viewer보다 먼저 받아야 첫 실행의 영상도 담긴다.
+    """
+    shown = []
+    real_image = viewer.st.image
+
+    def record(image, *args, **kwargs):
+        shown.append(image)
+        return real_image(image, *args, **kwargs)
+
+    monkeypatch.setattr(viewer.st, "image", record)
+    return shown
+
+
+def _has_roi_color(view: np.ndarray) -> bool:
+    return bool((view == np.array(viewer.ROI_COLOR, dtype=np.uint8)).all(axis=2).any())
+
+
+@pytest.mark.parametrize("crop, side, expected", [
+    ((256, 256), 1440, (1280, 1280)),      # 5배
+    ((64, 64), 1440, (1408, 1408)),        # 22배
+    ((32, 32), 1440, (1440, 1440)),        # 45배: 나누어떨어지면 긴 변이 기준값
+    ((1440, 1440), 1440, (1440, 1440)),
+    ((1000, 800), 1440, (1000, 800)),      # 2배 하면 기준을 넘으므로 그대로
+    ((2048, 2048), 1440, (1440, 1440)),    # 축소
+    ((1700, 1200), 1440, (1440, 1016)),
+    ((400, 100), 200, (200, 50)),
+    ((1, 1), 1440, (1440, 1440)),
+    ((1, 50), 1440, (28, 1400)),           # 1픽셀 폭
+    ((2000, 1), 1440, (1440, 1)),          # 줄여도 짧은 변은 최소 1픽셀
+    ((3, 5000), 1440, (1, 1440)),
+])
+def test_display_size_uses_integer_factor_and_keeps_ratio(crop, side, expected):
+    out_w, out_h = viewer.display_size(*crop, side)
+
+    assert (out_w, out_h) == expected
+    assert max(out_w, out_h) <= side
+    if max(crop) <= side:                                   # 확대: 가로·세로 같은 정수배
+        assert out_w % crop[0] == 0 and out_w // crop[0] == out_h // crop[1] and out_h % crop[1] == 0
+        assert max(out_w, out_h) > side / 2
+
+
+def test_display_side_fits_streamlit_image_limit():
+    # Streamlit은 이 폭을 넘는 영상을 다시 줄여(BILINEAR) 정수배 픽셀이 흐려진다.
+    from streamlit.elements.image import MAXIMUM_CONTENT_WIDTH
+
+    assert viewer.DISPLAY_SIDE == 1440
+    assert viewer.DISPLAY_SIDE <= MAXIMUM_CONTENT_WIDTH
+
+
+def test_render_view_enlarges_every_pixel_to_same_size_block():
+    gray = np.random.default_rng(0).integers(0, 256, size=(48, 64), dtype=np.uint8)
+    original = gray.copy()
+
+    view = viewer.render_view(gray, (0, 0, 64, 48))
+
+    factor = viewer.DISPLAY_SIDE // 64
+    assert view.shape == (48 * factor, 64 * factor, 3) and view.dtype == np.uint8
+    blocks = np.kron(gray, np.ones((factor, factor), dtype=np.uint8))
+    for channel in range(3):
+        np.testing.assert_array_equal(view[..., channel], blocks)
+    np.testing.assert_array_equal(gray, original)
+
+
+def test_render_view_shrinks_large_image_to_display_side_and_keeps_input():
+    gray = np.random.default_rng(1).integers(0, 256, size=(2048, 2048), dtype=np.uint8)
+    original = gray.copy()
+
+    view = viewer.render_view(gray, viewer.view_window(gray.shape), viewer.default_roi(gray.shape))
+
+    assert view.shape == (viewer.DISPLAY_SIDE, viewer.DISPLAY_SIDE, 3)
+    np.testing.assert_array_equal(gray, original)
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (300, 1), (1, 300), (5, 3000), (3000, 5), (40, 33), (2007, 1721)])
+def test_render_view_handles_tiny_and_extreme_shapes(shape):
+    gray = np.full(shape, 90, dtype=np.uint8)
+    height, width = shape
+    roi = {"x": 0, "y": 0, "width": width, "height": height}
+
+    view = viewer.render_view(gray, (0, 0, width, height), roi)
+
+    assert view.dtype == np.uint8
+    assert view.shape == (*viewer.display_size(width, height)[::-1], 3)
+    assert max(view.shape[:2]) <= viewer.DISPLAY_SIDE
+    if max(shape) <= viewer.DISPLAY_SIDE:                   # 확대는 비율이 정확히 유지된다
+        assert view.shape[1] * height == view.shape[0] * width
+    assert (gray == 90).all()
+
+
+def test_render_view_roi_rectangle_stays_inside_roi_at_default_resolution():
+    gray = np.zeros((256, 256), dtype=np.uint8)
+    roi = {"x": 64, "y": 64, "width": 128, "height": 128}
+    color = np.array(viewer.ROI_COLOR, dtype=np.uint8)
+
+    view = viewer.render_view(gray, (0, 0, 256, 256), roi)   # 5배 → 화면 320~959
+
+    drawn = (view == color).all(axis=2)
+    rows, cols = np.nonzero(drawn)
+    assert (rows.min(), rows.max(), cols.min(), cols.max()) == (320, 959, 320, 959)
+    thickness = round(view.shape[0] / viewer.ROI_LINE_PER_SIDE)   # 1280px → 4겹
+    assert thickness == 4
+    assert drawn[320:320 + thickness, 640].all() and not drawn[320 + thickness, 640]
+
+
+def test_viewer_shows_high_resolution_image_and_fullscreen_note(shown_images, dev_viewer):
+    assert max(shown_images[-1].shape[:2]) == 1280          # 256px 샘플의 5배 (예전에는 720)
+    assert "까지만 커집니다" not in viewer.FULLSCREEN_NOTE    # 고치기 전 한계 안내가 남아 있지 않다
+    assert "전체화면" in viewer.FULLSCREEN_NOTE and "확대 배율" in viewer.FULLSCREEN_NOTE
     assert viewer.FULLSCREEN_NOTE in [c.value for c in dev_viewer.caption]
