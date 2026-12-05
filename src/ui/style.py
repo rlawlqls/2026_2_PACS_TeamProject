@@ -351,6 +351,14 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 /* 제목 아래 설명 */
 .pacs-caption {{ color: var(--pacs-muted); font-size: 0.9rem; margin-top: -0.5rem; }}
 
+/* 화면 맨 아래 데이터·AI 모델 출처 (data_attribution(), #124). 접거나 숨기지 않는다 (CC BY 3.0 출처 표시) */
+.pacs-attribution {{
+  color: var(--pacs-muted); font-size: 12px; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere;
+  border-top: 1px solid var(--pacs-border); padding-top: 10px; margin: 24px 0 0;
+}}
+.pacs-attribution a {{ color: var(--pacs-muted); text-decoration: underline; }}
+.pacs-attribution a:hover {{ color: var(--pacs-blue); }}
+
 /* 상태 배지 */
 .pacs-badge {{
   display: inline-block; font-weight: 650; font-size: 12px; border-radius: 999px; padding: 4px 10px;
@@ -479,6 +487,30 @@ def show_app_error(err: Exception) -> None:
         return
     logger.exception("예상하지 못한 오류", exc_info=err)
     st.error("예상하지 못한 오류가 발생했습니다. 문제가 계속되면 관리자에게 알려 주세요.")
+
+
+# 화면 맨 아래 출처 문구 (#124). 공개 데이터 LIDC-IDRI(CC BY 3.0)와 TCIA 이용 정책이 요구하는 데이터 이름·만든 곳·DOI·
+# 라이선스·변경 사실과, 과제에서 밝히라고 한 AI 모델 출처. 사용자 입력이 섞이지 않는 고정 문자열만 쓴다.
+DATA_DOI_URL = "https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX"
+CC_BY_URL = "https://creativecommons.org/licenses/by/3.0/"
+ATTRIBUTION_TEXT = (
+    f"영상 데이터: LIDC-IDRI (Armato et al., The Cancer Imaging Archive, 2015, {DATA_DOI_URL}), CC BY 3.0. "
+    "화면의 영상은 표시용으로 변환하거나 처리한 것입니다. "
+    "AI 모델: TorchXRayVision chestx_det PSPNet (Cohen et al., MIDL 2022; Lian et al., IEEE TMI 2021)."
+)
+_LINK = '<a href="{url}" target="_blank" rel="noopener noreferrer">{text}</a>'
+ATTRIBUTION_HTML = (
+    '<p class="pacs-attribution">'
+    + html.escape(ATTRIBUTION_TEXT)
+    .replace(DATA_DOI_URL, _LINK.format(url=DATA_DOI_URL, text=DATA_DOI_URL), 1)
+    .replace("CC BY 3.0", _LINK.format(url=CC_BY_URL, text="CC BY 3.0"), 1)
+    + "</p>"
+)
+
+
+def data_attribution() -> None:
+    """화면 맨 아래 데이터·AI 모델 출처 한 줄 (작은 회색 글씨, 항상 펼쳐 둠). app.py에서만 호출한다."""
+    st.markdown(ATTRIBUTION_HTML, unsafe_allow_html=True)
 
 
 def dev_mode_banner() -> None:
