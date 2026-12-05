@@ -407,7 +407,8 @@ def render() -> None:
         f'{html.escape(str(case.get("description", "")))} · 영상 크기 {width}×{height}px'
     )
 
-    controls, images = st.columns([1, 3])
+    # 설정 칸과 영상 사이를 띄우고, 오른쪽 빈 칸으로 영상 영역을 줄인다 (넓은 화면에서 영상이 너무 커지지 않게).
+    controls, images, _ = st.columns([1, 2.4, 0.6], gap="medium")
 
     # ── 왼쪽: 처리 설정과 보기 설정 ───────────────────────────────────────────
     with controls:
