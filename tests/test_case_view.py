@@ -349,3 +349,18 @@ def test_work_screen_without_case_still_has_back_buttons(monkeypatch):
     at.run()
     assert not at.exception and len(at.tabs) == 0
     assert {"case_work_back", "case_work_home"} <= {b.key for b in at.button}  # 케이스가 없어도 돌아갈 수 있다
+
+
+def test_case_screen_without_case_still_has_back_button(monkeypatch):
+    """PR #116 리뷰: 케이스를 못 열어도(선택 없음·없는 케이스) 케이스 화면에 [← 목록]이 있다."""
+    monkeypatch.setenv("APP_ENV", "development")
+    for selected in (None, "case_nope"):
+        at = AppTest.from_file(APP_PATH, default_timeout=30)
+        at.session_state["nav_screen"] = "case"
+        if selected:
+            at.session_state["selected_case_id"] = selected
+        at.run()
+        assert not at.exception
+        assert at.button(key="case_view_back").label == "← 목록"
+        at.button(key="case_view_back").click().run()
+        assert any(e.value == "케이스 목록" for e in at.subheader)

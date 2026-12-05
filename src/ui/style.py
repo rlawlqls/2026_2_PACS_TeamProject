@@ -138,6 +138,13 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 /* 이 CSS를 넣는 빈 칸이 맨 위 자리를 차지하지 않게 한다 */
 .element-container:has(> .stMarkdown style) {{ display: none; }}
 
+/* 브라우저 뒤로 가기 기록 컴포넌트(#114, sync_navigation)는 보이지 않는 칸이다. Streamlit 1.32가 처음 보낸
+   높이 0을 무시해 iframe이 150px로 남으므로(#118), 칸을 흐름에서 빼서 헤더 아래에 빈 자리가 생기지 않게 한다.
+   (display:none이 아니라 크기 0이라 iframe 안의 스크립트는 그대로 동작한다) */
+.element-container:has(> iframe[title="src.ui.style.browser_history"]) {{
+  position: absolute !important; width: 0 !important; height: 0 !important; overflow: hidden; margin: 0; padding: 0;
+}}
+
 /* 상단 헤더 바 */
 .pacs-header {{
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
@@ -232,14 +239,26 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 /* 영상은 칸 폭과 화면 높이 중 작은 쪽에 맞춘다 (카드 밖으로 넘치지 않게) */
 /* 검은 틀(stImage, 안쪽 여백 8px)의 폭을 정하고 영상은 그 틀을 채운다 → 틀과 영상 크기가 같다 */
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] {{
-  flex: 0 0 auto !important; box-sizing: border-box; width: min(100%, calc(100vh - 454px)) !important; min-width: 256px;
+  flex: 0 0 auto !important; box-sizing: border-box; width: min(100%, calc(100vh - 430px)) !important; min-width: 200px;   /* 430 = 헤더·제목·단계 줄·카드 여백 (#118 반영 후 측정) */
+}}
+/* 카드 위에 안내 줄(재검토 요청 경고, 배정·검토 시작 결과)이 있으면 그 높이(약 70px)만큼 영상을 줄인다 */
+.block-container:has(.pacs-case-page):has(> [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > .element-container [data-testid="stAlert"])
+  [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] {{
+  width: min(100%, calc(100vh - 500px)) !important;
 }}
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] img {{
   width: 100% !important; height: auto;
 }}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImageCaption"] {{
+  width: 100% !important; box-sizing: border-box; text-align: center;   /* 캡션이 원래 영상 폭으로 남아 오른쪽으로 밀리지 않게 */
+}}
 .pacs-case-meta {{ font-size: 1.1rem; line-height: 1.5; color: var(--pacs-muted); }}
 .pacs-case-meta b {{ display: inline-block; margin-top: 2px; font-size: 1.3rem; color: var(--pacs-text); }}
 .pacs-case-meta .pacs-badge {{ font-size: 0.95rem; padding: 4px 12px; }}
+@media (max-height: 760px) {{   /* 낮은 창: 검사 정보 글자가 카드 밖으로 넘치지 않게 조금 줄인다 */
+  .pacs-case-meta {{ font-size: 0.95rem; line-height: 1.35; }}
+  .pacs-case-meta b {{ font-size: 1.1rem; }}
+}}
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-actions) button {{ min-height: 48px !important; }}
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-actions) button p {{ font-size: 1.1rem; }}
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-actions) [data-testid="stCaptionContainer"] p {{ font-size: 1rem; }}
@@ -247,6 +266,19 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 /* 좁은 화면(노트북 창을 줄였을 때·태블릿): 여백을 줄여 내용 영역을 넓힌다 */
 @media (max-width: 900px) {{
   .block-container {{ padding: 1rem 1rem 2rem; }}
+  [data-testid="stHorizontalBlock"]:has(.pacs-app-header),
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) {{ flex-wrap: wrap; row-gap: 8px; }}
+  [data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:first-child,
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) > [data-testid="column"]:first-child {{
+    flex: 1 1 100% !important; width: 100% !important;
+  }}
+  [data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:not(:first-child),
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) > [data-testid="column"]:not(:first-child) {{
+    flex: 1 1 0 !important; width: auto !important; min-width: 0;
+  }}
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark):has(ol.pacs-steps) > [data-testid="column"]:not(:first-child) button {{
+    margin-top: 0;
+  }}
   .stTabs [data-baseweb="tab-panel"] {{ padding: 16px; }}
   .pacs-pill {{ display: none; }}
 }}
