@@ -2,10 +2,12 @@
 
 흐름 (§7 영상 등록):
   파일 선택 → (DICOM이면) read_tags로 검사 정보 자동 입력 → 사용자가 확인·수정
-  → save_case → load_image → check_quality → save_quality_check → 결과 표시
+  → save_case → load_image → check_quality → save_quality_check
+  → (AI가 설치돼 있으면) segment_chest → check_capture → save_ai_check → 결과 표시 (계약 v2.10)
 
 - 권한: registrar·admin만 등록 폼을 본다. save_case 안에서도 다시 검사한다 (§6.1).
-- 자동 점검이 실패해도 등록된 원본·케이스는 그대로 둔다 (§4 A·C 조율). 다시 점검은 자동 점검 탭(C)에서 한다.
+- 자동 점검·AI 촬영 점검이 실패해도 등록된 원본·케이스는 그대로 둔다 (§4 A·C 조율). 다시 점검은 자동 점검 탭(C)에서 한다.
+- AI 모델은 서버 프로세스에서 한 번만 불러온다(C). 서버가 켜진 뒤 첫 등록만 약 20초 걸린다 (§11.2).
 - DICOM 여부는 파일 이름이 아니라 내용(dicom_io.is_dicom)으로 판단한다 (§7 호출 순서).
 - session_state 키: register_* (이 탭 전용), selected_case_id·selected_image_id (탭 공유, §7)
 """
@@ -16,7 +18,8 @@ from src import dicom_io
 from src.config import DEFAULT_THRESHOLDS
 from src.errors import AppError
 from src.quality.checker import REASON_LABELS, check_quality  # 사유 코드 → 한글 표시는 C의 표 하나만 쓴다
-from src.services.cases import load_image, save_case, save_quality_check
+from src.ai import segment
+from src.services.cases import load_image, save_ai_check, save_case, save_quality_check
 from src.ui import style
 
 REGISTER_ROLES = ("registrar", "admin")
@@ -24,6 +27,7 @@ EXAM_TYPES = ["X-ray", "CT", "MRI", "Other"]
 EXAM_LABELS = {"X-ray": "X-ray", "CT": "CT", "MRI": "MRI", "Other": "기타"}
 # 등록 담당자는 자동 점검 탭을 열 수 없으므로(계약 v2.7 §6.1) 다시 점검할 사람을 알려 준다 (PR #81 리뷰)
 RECHECK_HINT = "관리자나 검토자가 작업 화면의 자동 점검 탭에서 다시 점검하고 저장할 수 있습니다."
+AI_NOT_INSTALLED = "AI 모델 라이브러리가 설치되어 있지 않아 AI 촬영 점검은 건너뛰었습니다. 화질 점검 결과는 저장했습니다."
 
 
 def _read_dicom_tags(data: bytes) -> tuple[dict, str | None]:
@@ -44,20 +48,47 @@ def _read_dicom_tags(data: bytes) -> tuple[dict, str | None]:
 def _register_and_check(metadata: dict, data: bytes) -> dict:
     """저장 → 자동 점검까지 실행하고 결과를 돌려준다 (Streamlit을 쓰지 않아 테스트하기 쉽다).
 
-    반환: {"case_id", "image_id", "quality": 점검 결과 dict 또는 None, "quality_error": 안내 문구 또는 None}
-    등록 자체가 실패하면 AppError를 그대로 올린다.
+    반환: {"case_id", "image_id", "quality": 점검 결과 dict 또는 None, "quality_error": 안내 문구 또는 None,
+           "ai": check_capture 결과 또는 None, "ai_error": 안내 문구 또는 None}
+    등록 자체가 실패하면 AppError를 그대로 올린다. 점검·AI 실패는 안내로만 남기고 등록은 유지한다.
     """
     case_id, image_id = save_case(metadata, data)
-    outcome = {"case_id": case_id, "image_id": image_id, "quality": None, "quality_error": None}
+    outcome = {"case_id": case_id, "image_id": image_id, "quality": None, "quality_error": None,
+               "ai": None, "ai_error": None}
     try:
-        result = check_quality(load_image(image_id), DEFAULT_THRESHOLDS)
+        gray = load_image(image_id)
+    except AppError as err:
+        outcome["quality_error"] = f"자동 화질 점검을 완료하지 못했습니다: {err}"
+        outcome["ai_error"] = "영상을 읽지 못해 AI 촬영 점검을 하지 못했습니다."
+        return outcome
+    try:
+        result = check_quality(gray, DEFAULT_THRESHOLDS)
         save_quality_check(image_id, result, actor_uid=None)  # None = 등록 직후 시스템 자동 점검
         outcome["quality"] = result
     except AppError as err:
         outcome["quality_error"] = f"자동 화질 점검을 완료하지 못했습니다: {err}"
     except Exception:
         outcome["quality_error"] = "자동 화질 점검 중 예상하지 못한 오류가 발생했습니다."
+    _run_ai_check(image_id, gray, outcome)
     return outcome
+
+
+def _run_ai_check(image_id: str, gray, outcome: dict) -> None:
+    """AI 촬영 점검을 실행하고 저장한다 (계약 v2.10). 실패해도 예외를 올리지 않고 outcome에 안내만 남긴다."""
+    if not segment.is_available():
+        outcome["ai_error"] = AI_NOT_INSTALLED
+        return
+    try:
+        result = segment.segment_chest(gray)
+        capture = segment.check_capture(result)
+        save_ai_check(image_id, capture, result.get("model") or {}, actor_uid=None)
+        outcome["ai"] = capture
+    except AppError as err:
+        outcome["ai_error"] = f"AI 촬영 점검을 완료하지 못했습니다: {err}"
+    except MemoryError:
+        outcome["ai_error"] = "서버 메모리가 부족해 AI 촬영 점검을 하지 못했습니다."
+    except Exception:
+        outcome["ai_error"] = "AI 촬영 점검 중 예상하지 못한 오류가 발생했습니다."
 
 
 def _show_quality(outcome: dict) -> None:
@@ -75,6 +106,22 @@ def _show_quality(outcome: dict) -> None:
     c1.metric("밝기 평균", f'{metrics["brightness_mean"]:.1f}')
     c2.metric("대비 (표준편차)", f'{metrics["contrast_std"]:.1f}')
     c3.metric("선명도 (라플라시안 분산)", f'{metrics["laplacian_variance"]:.1f}')
+
+
+def _show_ai(outcome: dict) -> None:
+    """AI 촬영 점검 결과 (폐 잘림 없음 / 확인 필요 / AI 점검 불가). 교육용 참고이며 진단이 아니다."""
+    if outcome.get("ai_error"):
+        st.info(f'{outcome["ai_error"]} 등록은 완료되었습니다. {RECHECK_HINT}')
+        return
+    capture = outcome.get("ai")
+    if not capture:
+        return
+    if capture["status"] == "pass":
+        st.success("AI 촬영 점검: 폐가 잘린 곳을 찾지 못했습니다. (교육용 참고)")
+    elif capture["status"] == "review":
+        st.warning("AI 촬영 점검 확인 필요: " + " ".join(capture.get("reasons", [])))
+    else:
+        st.info("AI 점검 불가: " + " ".join(capture.get("reasons", [])) + " 정면 흉부 X-ray만 점검할 수 있습니다.")
 
 
 def _to_list() -> None:
@@ -136,7 +183,7 @@ def render() -> None:
             "description": st.session_state["register_description"],
             "registered_by": user.get("uid", ""),
         }
-        with st.spinner("등록하고 화질을 점검하는 중입니다..."):
+        with st.spinner("등록하고 화질과 AI 촬영 점검을 하는 중입니다... (서버가 켜진 뒤 첫 등록은 20초쯤 걸려요)"):
             try:
                 outcome = _register_and_check(metadata, data)
             except AppError as err:
@@ -152,5 +199,6 @@ def render() -> None:
     if outcome:
         st.success(f'"{outcome["case_label"]}" 검사를 등록했습니다 (상태: 접수).')
         _show_quality(outcome)
+        _show_ai(outcome)
         st.image(load_image(outcome["image_id"]), caption="표시용 영상", width=360)
         st.button("이 케이스 열기", type="primary", key="register_open", on_click=_to_case)

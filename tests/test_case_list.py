@@ -209,3 +209,48 @@ def test_reviewer_cannot_open_batch_screen(monkeypatch):
     assert not at.exception
     assert not any(e.value == "영상 일괄 자동 점검" for e in at.subheader)
     assert any(e.value == "케이스 목록" for e in at.subheader)
+
+
+# --- AI 촬영 점검 칸과 필터 (계약 v2.10 §7, #103) --------------------------------------
+
+@pytest.mark.parametrize("ai_status, label", [
+    (None, "AI 점검 전"), ("pass", "경고 없음"), ("review", "확인 필요"), ("unavailable", "AI 점검 불가"),
+])
+def test_row_shows_ai_status(ai_status, label):
+    case = {"case_id": "c1", "case_label": "L", "description": "d", "exam_type": "X-ray", "status": "registered",
+            "assigned_reviewer_uid": None, "latest_quality_status": "pass", "latest_ai_status": ai_status}
+    cells = case_list._row_cells(case, {})
+    assert len(cells) == len(case_list.ROW_TITLES) - 1 and label in cells[-1]
+
+
+def test_old_case_without_ai_field_shows_not_checked():
+    case = {"case_id": "c1", "case_label": "L", "description": "d", "exam_type": "X-ray", "status": "registered",
+            "assigned_reviewer_uid": None, "latest_quality_status": None}  # v2.10 전에 등록한 케이스
+    assert "AI 점검 전" in case_list._row_cells(case, {})[-1]
+
+
+def test_unknown_ai_status_is_rejected():
+    from src.ui import style
+
+    with pytest.raises(ValidationError):
+        style.ai_badge("needs_check")  # 화질 점검 값과 섞지 않는다
+
+
+def test_ai_filter_picks_matching_cases():
+    rows = [{"case_id": "a", "latest_ai_status": "review"}, {"case_id": "b", "latest_ai_status": "pass"},
+            {"case_id": "c"}]
+    pick = lambda ai: [c["case_id"] for c in case_list._apply_filters(  # noqa: E731
+        rows, case_id=None, exam=case_list.ALL, reviewer=None, quality="any", ai=ai)]
+    assert pick("review") == ["a"] and pick(None) == ["c"] and pick("any") == ["a", "b", "c"]
+
+
+def test_list_screen_has_ai_column_and_filter(monkeypatch):
+    from src.services import cases
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setattr(cases, "_DEV_AI", {"img_dev_normal": {"ai_check_id": "ai_1", "status": "review"}})
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    assert any("AI 촬영 점검" in m.value for m in at.markdown)  # 표 머리
+    at.selectbox(key="case_list_f_ai").set_value("확인 필요").run()
+    assert not at.exception
+    assert [b.key for b in at.button if b.key and b.key.startswith("case_list_open_")] == ["case_list_open_case_dev_normal"]
