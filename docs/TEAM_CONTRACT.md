@@ -1,9 +1,10 @@
-# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.9
+# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.10
 
 > **목적:** A·B·C·D가 다른 파일에서 동시에 개발해도, 마지막에 `app.py`에서 곧바로 연결되도록 **함수 계약(API), 데이터 구조, 화면·권한·업무 상태, 저장, 검증, Git 규칙**을 고정한다.  
 > **적용 대상:** 초급프로젝트 PBL 교육용 웹 PACS / 팀 4명 / Python + Streamlit + Firebase Authentication + Cloud Firestore + JCloud  
-> **문서 상태:** **v2.9 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
+> **문서 상태:** **v2.10 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
 > **Git 규칙:** 브랜치·커밋·이슈·PR·리뷰 규칙은 [`docs/GIT_RULES.md`](GIT_RULES.md)가 최상위 규칙이다. 이 문서와 다르면 GIT_RULES를 따른다.  
+> **v2.10 변경 요약:** **AI 촬영 점검 결과를 저장하고 업무에 연결한다** (이슈 #103). (1) **영상 등록 때 자동 실행** — 화질 점검 다음에 `segment_chest` → `check_capture`를 실행하고 결과를 저장한다. AI가 실패하거나 설치되지 않아도 등록은 유지한다 (§7). (2) A 함수 `save_ai_check` 추가, Firestore `ai_checks` 컬렉션과 `cases.latest_ai_check_id`·`latest_ai_status` (§4, §5). (3) **케이스 목록에 'AI 촬영 점검' 칸과 필터** (§7). (4) **영상 일괄 점검에서 [등록하기]** — 이미 실행한 화질·AI 결과로 `save_case` → `save_quality_check` → `save_ai_check` (다시 실행하지 않음) (§7). (5) 자동 점검 탭에서 AI를 다시 실행하면 결과를 저장한다. `delete_case`는 `ai_checks`도 지운다. (6) 서버: 등록 때 첫 AI 실행 약 20초·메모리 약 1.6GB → 스왑·자동 재시작 (§11.2). **기존 함수 시그니처는 바뀌지 않는다. B·D 코드는 영향이 없다.**  
 > **v2.9 변경 요약:** **AI 모델 추가** (교수님 12/1 공지: 분류·검출·분할 중 하나를 AI 모델로 풀고, 웹에서 "영상 입력 → AI 모델 추론 → 결과 표시"). 문제 유형은 **분할**, 모델은 공개 사전학습 모델 TorchXRayVision `chestx_det.PSPNet`(추가 학습 없음). 분할 결과로 **폐가 영상 밖으로 잘렸는지** 점검한다 (AI 촬영 점검). (1) C 파일 `src/ai/segment.py`·`src/ui/batch_check.py`와 테스트 2개 추가 (§2). (2) C 함수 `is_available`·`segment_chest`·`check_capture`·`draw_overlay` 추가 (§4). (3) 새 화면 **영상 일괄 점검**(`nav_screen="batch"`, 등록 담당자·관리자), 자동 점검 탭에 AI 촬영 점검 구역 (§6.1, §7). (4) `torch`·`torchvision`·`torchxrayvision` 추가, CPU용 설치 주소 한 줄 (§12), 배포 용량 (§11.2). **기존 함수 시그니처와 Firestore 스키마는 바뀌지 않는다** — AI 결과는 저장하지 않고 화면에서만 보여 준다. 라이브러리를 설치하지 않은 환경에서도 앱과 기존 테스트는 그대로 동작한다.  
 > **v2.8 변경 요약:** **계정은 관리자가 만든다** (가입 신청 방식 대체, 실제 병원처럼 전산 담당이 계정·권한을 준다). 실제로 써 보니 가입 신청 때 비밀번호를 잘못 넣으면(한글 입력 등) 되돌릴 방법이 없었다. A 함수 `request_signup` 삭제, `create_user`·`reset_password`(비밀번호 분실 시 같은 UID로 임시 비밀번호)·`delete_user`(업무 기록 없는 계정만)·`change_password` 추가, `login` 반환에 `must_change_password`, `set_user_access`의 role은 None 불가 (§4). `users`에서 승인 대기 상태를 빼고 `must_change_password` 추가 (§5). 권한표·화면표·계정 생성 방법 (§6.1, §7, §10.2). 첫 로그인(임시 비밀번호)에는 비밀번호 변경 화면만 보인다. **B·C·D 함수와 탭 코드는 바뀌지 않는다.**  
 > **v2.7 변경 요약:** 2차 회의(11/29) 결정과 새 화면 흐름(#74) 반영. (1) **화면 흐름** — 탭 나열 대신 케이스 목록 → 케이스 화면 → 작업 화면(뷰어·자동 점검·검토 탭). A 화면 파일 `ui/case_view.py`·`ui/case_work.py` 추가 (§1, §2, §7). (2) **등록 담당자 범위** — 본인 등록 건의 작업 화면에서 **영상 뷰어 탭만** 보인다 (§6.1, §7). (3) **중복 등록 방지** — 같은 파일(SHA-256)이 이미 등록돼 있으면 `save_case`가 `ValidationError`, `images.file_hash` 추가 (§4, §5). (4) **케이스 삭제** — A 함수 `delete_case` 추가, **접수(`registered`) 상태만** 등록자 본인·admin이 삭제 (§4, §5, §6.1). **B·C·D 함수 시그니처와 탭 코드는 바뀌지 않는다** — 접수 상태에는 D의 이력·메모·리포트가 없으므로 삭제가 D 데이터를 지우지 않는다.  
@@ -289,7 +290,7 @@ def delete_case(case_id: str, *, actor_uid: str) -> None:
     """접수(registered) 상태 케이스를 하드 삭제한다 (v2.7).
     권한: 등록자 본인(registrar) 또는 admin. 그 외 PermissionDeniedError, 없는 케이스 NotFoundError,
     registered가 아니면(배정된 뒤) StateConflictError, 저장소 오류 StorageError.
-    지우는 것: cases 문서, 그 케이스의 images·quality_checks·processing_runs 문서, 원본·표시용·처리 결과 파일.
+    지우는 것: cases 문서, 그 케이스의 images·quality_checks·ai_checks(v2.10)·processing_runs 문서, 원본·표시용·처리 결과 파일.
     Firestore 문서를 먼저 지우고 파일은 그다음에 지운다. 파일 삭제가 실패하면 고아 파일 정책(아래)을 따른다.
     """
 
@@ -320,6 +321,16 @@ def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None
     """C의 result를 검증하고 Firestore quality_checks에 저장.
     cases/{case_id}.latest_check_id, latest_quality_status도 동시 업데이트.
     반환: check_id.
+    """
+
+def save_ai_check(image_id: str, capture: dict, model: dict, actor_uid: str | None = None) -> str:
+    """AI 촬영 점검 결과를 Firestore ai_checks에 저장한다 (v2.10).
+    capture: C의 check_capture() 반환값 ('status'/'reasons'/'clipped_sides'/'border_touch'),
+    model: segment_chest() 반환값의 'model' dict (model_name·segment_version 등, 문자열·숫자만 저장).
+    마스크(np.ndarray)는 저장하지 않는다. cases/{case_id}.latest_ai_check_id, latest_ai_status도 동시 업데이트.
+    status가 'pass'/'review'/'unavailable'이 아니거나 형식이 틀리면 ValidationError, 없는 영상 NotFoundError,
+    저장 실패 StorageError. actor_uid=None은 등록 직후 시스템 자동 점검 (save_quality_check와 같은 규칙).
+    반환: ai_check_id ("ai_" + uuid4().hex).
     """
 ```
 
@@ -531,7 +542,7 @@ def draw_overlay(gray: np.ndarray, masks: dict, structures=None, thickness=None)
 - `review`: 폐가 영상 경계에 닿아 있다. 화면 표시는 "확인 필요". 화질 점검의 `needs_check`, 업무 상태 `needs_review`와 다른 값이다.
 - `pass`: 위 둘에 걸리지 않았다. **영상이 좋다거나 진단할 수 있다는 판정이 아니다.**
 - **대상과 한계:** 정면 흉부 X-ray로 학습된 모델이다. 측면 영상, 뼈 강조 영상, 흉부가 아닌 영상은 `unavailable`로 넘기고 모델의 한계로 보고서에 적는다.
-- **저장하지 않는다:** `masks`는 `np.ndarray`라 Firestore에 넣지 않는다 (§3.1). v2.9에서는 AI 결과를 화면에만 보여 주고 `quality_checks`에 저장하지 않는다.
+- **저장:** `masks`는 `np.ndarray`라 Firestore에 넣지 않는다 (§3.1). v2.10부터 `check_capture` 결과와 모델 정보만 A의 `save_ai_check`로 `ai_checks`에 저장한다 (`quality_checks`와 섞지 않는다).
 - **무거운 import:** `torch`·`torchxrayvision`은 추론할 때만 불러온다. 모델은 프로세스에서 한 번만 불러오고, 추론은 한 번에 하나씩 실행한다 (서버 메모리).
 
 ### D: Median + 업무 상태 전환
@@ -605,10 +616,11 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 컬렉션/문서 | 주요 필드 | 작성/변경 담당 |
 |---|---|---|
 | `users/{uid}` | `display_name`, `email`, `role` (`registrar`/`reviewer`/`admin`), `active`, `must_change_password` (관리자가 만든 임시 비밀번호면 true, 본인이 바꾸면 false — v2.8), `created_at` | A (관리자가 생성·변경·삭제, 본인은 비밀번호만) |
-| `cases/{case_id}` | `schema_version`, `case_label`, `exam_type`, `description`, `status`, `assigned_reviewer_uid`, `registered_by`, `created_at`, `updated_at`, `latest_check_id`, `latest_quality_status` | A 작성, D 상태 변경 |
+| `cases/{case_id}` | `schema_version`, `case_label`, `exam_type`, `description`, `status`, `assigned_reviewer_uid`, `registered_by`, `created_at`, `updated_at`, `latest_check_id`, `latest_quality_status`, `latest_ai_check_id`, `latest_ai_status` (`pass`/`review`/`unavailable`, 점검 전 `null` — v2.10) | A 작성, D 상태 변경 |
 | `images/{image_id}` | `case_id`, `kind` (`original`/`processed`), `parent_image_id`, `storage_path`, `display_path`, `source_format` (`dicom`/`png`), `dicom` (modality·body_part·manufacturer·rows·cols·bits_stored), `mime_type`, `width`, `height`, `byte_size`, `file_hash` (원본 파일 SHA-256 16진수, 중복 등록 확인용 — v2.7, 이전 문서에는 없을 수 있음), `uploaded_by`, `created_at` | A |
 | `processing_runs/{run_id}` | `case_id`, `source_image_id`, `result_image_id`, `algorithm`, `algorithm_version`, `params`, `roi`, `actor_uid`, `created_at` | A 저장, B/C/D 값 공급 |
 | `quality_checks/{check_id}` | `case_id`, `image_id`, `status`, `metrics`, `reasons`, `thresholds`, `checker_version`, `actor_uid`, `created_at` | C 계산, A 저장 |
+| `ai_checks/{ai_check_id}` | `case_id`, `image_id`, `status` (`pass`/`review`/`unavailable`), `reasons`, `clipped_sides`, `border_touch`, `model` (model_name·segment_version 등), `actor_uid`, `created_at` — v2.10, 마스크 없음 | C 계산, A 저장 |
 | `review_notes/{note_id}` | `case_id`, `image_id`, `run_id`, `content`, `author_uid`, `created_at` | D |
 | `case_events/{event_id}` | `case_id`, `action`, `from_status`, `to_status`, `actor_uid`, `note`, `created_at` | D |
 | `reports/{report_id}` | `case_id`, `summary`, `author_uid`, `created_at`, `linked_run_ids`, `linked_check_ids` | D |
@@ -629,7 +641,7 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 }
 ```
 
-- **`latest_quality_status`와 `status`는 서로 다른 값.** `status`는 *업무 진행 상황*, `latest_quality_status`는 *자동 화질 점검 결과*. 절대 혼용하지 않는다.
+- **`latest_quality_status`와 `status`는 서로 다른 값.** `status`는 *업무 진행 상황*, `latest_quality_status`는 *자동 화질 점검 결과*. 절대 혼용하지 않는다. `latest_ai_status`(AI 촬영 점검, v2.10)도 별개의 값이다.
 - 컬렉션 간 참조는 문자열 ID. 하드 삭제는 **접수(`registered`) 상태 케이스만** `delete_case`로 한다 (v2.7). 배정된 뒤에는 이력·메모·리포트(D)가 생기므로 삭제하지 않는다.
 - Storage 경로는 `src/models.py`의 헬퍼로 만든다: 원본 `originals/{case_id}/{image_id}.dcm`, 표시용 `display/{case_id}/{image_id}.png`, 처리 결과 `processed/{case_id}/{run_id}.png`.
 - **표시용 이미지는 원본에서 다시 만들 수 있는 파생물이다.** 목록 화면과 자동 품질 점검이 이 파일을 기준으로 삼는다 (점검 판정이 보기 설정에 따라 흔들리지 않게 하기 위함). 원본 `.dcm`은 덮어쓰지 않는다.
@@ -686,14 +698,14 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 로그인 | **A** (`ui/login.py`) | A | `login` | 로그인/로그아웃, 역할, 권한 오류 (가입 신청 없음 — 계정은 관리자가 만든다, v2.8) |
 | 비밀번호 변경 | **A** (`ui/login.py`) | A | `change_password` | 현재·새·새 확인 비밀번호. 헤더 [비밀번호 변경]으로 열고, **임시 비밀번호로 처음 로그인하면 이 화면만 보인다** (`nav_screen="password"`) |
 | 사용자 관리 | **A** (`ui/admin_users.py`) | A | `create_user`, `reset_password`, `delete_user`, `list_users`, `set_user_access` | [계정 만들기](이메일·이름·역할·임시 비밀번호), 사용자 목록, 역할 변경·비활성화·다시 사용, **[비밀번호 초기화]**(같은 UID, 임시 비밀번호), [삭제](기록 없는 계정만, 한 번 더 확인). **admin에게만 목록 화면의 [사용자 관리] 버튼이 보인다** (`nav_screen="users"`) |
-| 케이스 목록 | **A** (`ui/case_list.py`) | A | `search_cases` | 케이스 ID, 검사 종류, 담당자, 업무 상태, 자동 점검 상태 (처리할 업무/재검토 요청/완료된 업무 구분, 고르는 필터), 줄마다 [열기] |
+| 케이스 목록 | **A** (`ui/case_list.py`) | A | `search_cases` | 케이스 ID, 검사 종류, 담당자, 업무 상태, 자동 점검 상태, **AI 촬영 점검 상태**(AI 점검 전 / 경고 없음 / 확인 필요 / AI 점검 불가, 고르는 필터 — v2.10) (처리할 업무/재검토 요청/완료된 업무 구분, 고르는 필터), 줄마다 [열기] |
 | 케이스 화면 | **A** (`ui/case_view.py`) | A·D | `load_case`, `load_image`, `assign_case`, `transition_case`, `delete_case` | 진행 단계(접수→배정→검토 중→완료), 영상과 검사 정보, 역할별 작업(배정·검토 시작·재개·삭제), 작업 화면 열기 |
 | 작업 화면 | **A** (`ui/case_work.py`) + B·C·D 탭 | — | `load_case` | 케이스 머리 부분, 케이스 화면·목록으로 돌아가기, 아래에 영상 뷰어·자동 점검·검토 탭. **등록 담당자에게는 영상 뷰어 탭만** 보인다 (§6.1). 검토자는 [검토 시작] 뒤에 연다 |
-| 영상 등록 | **A** (`ui/register.py`) | A | `is_dicom` → `read_tags` → `save_case` → `load_image` → `check_quality` → `save_quality_check` | `.dcm` 태그에서 자동 입력된 값(사용자 수정 가능), 업로드 결과, 자동 점검 사유, 검사 실패 안내 |
+| 영상 등록 | **A** (`ui/register.py`) | A·C | `is_dicom` → `read_tags` → `save_case` → `load_image` → `check_quality` → `save_quality_check` → (`is_available`이면) `segment_chest` → `check_capture` → `save_ai_check` | `.dcm` 태그에서 자동 입력된 값(사용자 수정 가능), 업로드 결과, 자동 점검 사유, **AI 촬영 점검 결과**, 검사 실패 안내. 점검·AI가 실패하거나 AI가 설치되지 않아도 등록은 유지하고 안내만 한다 (v2.10) |
 | 영상 뷰어 | **B** (`ui/viewer.py`) | B | `load_image`, `apply_clahe/gaussian/median`, `save_processing_run` | 원본/결과 나란히, 알고리즘 선택, 처리 설정, 확대·축소/이동/초기화 |
 | ROI 분석 | **B** (`ui/viewer.py`) | B | `get_roi_stats` | ROI 좌표·크기, 평균·분산·히스토그램 |
-| 자동 점검 결과 | **C** (`ui/quality_panel.py`) | C | `check_quality`, `save_quality_check`, `segment_chest`, `check_capture` | 점수 3종, 적용 임계값, 경고 사유, 교육용 문구. 아래쪽 **AI 촬영 점검**: [AI 촬영 점검 실행]을 누르면 폐·심장 윤곽선, 결과(폐 잘림 없음 / 확인 필요 / AI 점검 불가), 한계 안내 (v2.9) |
-| 영상 일괄 점검 | **C** (`ui/batch_check.py`) | C | `check_quality`, `segment_chest`, `check_capture` | 영상 여러 장 올리기 → 장마다 화질 점검 + AI 촬영 점검 → 결과 표(통과 / 확인 필요 / AI 점검 불가 / 읽기 실패와 사유) → 고른 영상의 원본·윤곽선. **점검만 하고 케이스를 만들지 않는다.** 등록 담당자·관리자에게 목록 화면의 [영상 일괄 점검] 버튼이 보인다 (`nav_screen="batch"`, v2.9) |
+| 자동 점검 결과 | **C** (`ui/quality_panel.py`) | C | `check_quality`, `save_quality_check`, `segment_chest`, `check_capture`, `save_ai_check` | 점수 3종, 적용 임계값, 경고 사유, 교육용 문구. 아래쪽 **AI 촬영 점검**: [AI 촬영 점검 실행]을 누르면 폐·심장 윤곽선, 결과(폐 잘림 없음 / 확인 필요 / AI 점검 불가), 한계 안내 (v2.9). 다시 실행하면 결과를 `save_ai_check`로 저장 (v2.10) |
+| 영상 일괄 점검 | **C** (`ui/batch_check.py`) | C·A | `check_quality`, `segment_chest`, `check_capture`, (등록할 때) `save_case`, `save_quality_check`, `save_ai_check` | 영상 여러 장 올리기 → 장마다 화질 점검 + AI 촬영 점검 → 결과 표(통과 / 확인 필요 / AI 점검 불가 / 읽기 실패와 사유) → 고른 영상의 원본·윤곽선. **[등록하기]**(v2.10): 고른 영상을 이미 실행한 점검 결과 그대로 케이스로 등록한다 (다시 실행하지 않음, DICOM은 태그로 검사 정보 자동 입력, 그 외는 입력, 중복 파일은 `save_case`가 거절). 등록 담당자·관리자에게 목록 화면의 [영상 일괄 점검] 버튼이 보인다 (`nav_screen="batch"`, v2.9) |
 | 검토·재검토 | **D** (`ui/workflow_panel.py`) | D | `assign_case`, `transition_case`, `add_review_note` | 상태 변경 버튼, 사유, 담당자·이력 |
 | 이력·리포트 | **D** (`ui/workflow_panel.py`) | D | `get_case_history`, `get_processing_runs` | 작성자, 설정, 실행/저장 시간, 결과 재열기 |
 
@@ -954,6 +966,7 @@ streamlit run app.py
    - `FIREBASE_SERVICE_ACCOUNT_JSON` (JSON 내용을 문자열로)
    - **`APP_ENV=production`** (개발 모드 로그인 우회가 꺼지는지 반드시 확인 — §7.1)
 5. 배포 실행 → 접속 URL 확인
+   - **등록 때 AI 자동 실행 (v2.10):** 서버가 켜진 뒤 첫 등록은 모델을 불러오느라 약 20초, 그다음은 몇 초. 메모리가 2GB인 서버는 **스왑 2GB**를 두고, 앱을 서비스로 등록해 꺼지면 자동으로 다시 켜지게 한다.
    - **AI 모델 용량 (v2.9):** 라이브러리 설치 약 1GB, 모델 파일 273MB(처음 실행할 때 `~/.torchxrayvision/`에 한 번 내려받으므로 서버에서 인터넷 접속이 필요), 추론할 때 메모리 약 1.7GB. 서버가 이보다 작으면 배포 환경에서는 AI 라이브러리를 설치하지 않고(앱은 그대로 동작하고 AI 부분만 안내 문구가 나온다) AI 시연은 로컬에서 한다.
 6. 역할별 테스트 계정으로 전체 시나리오 재실행 (개발 모드 우회로 로그인되지 않는지도 확인)
 
@@ -1095,7 +1108,7 @@ Firebase 설정(§10)과 JCloud 배포(§11)는 A가 이후 진행하며 팀원 
 
 | 담당 | 외부에 제공할 필수 API | 담당 UI | 코드/시험 증거 |
 |---|---|---|---|
-| **A** 이아림 | `save_case`, `load_case`, `load_image`, `search_cases`, `save_processing_run`, `get_processing_runs`, `save_quality_check`, `delete_case`, `login`, `get_user_role`, `create_user`, `reset_password`, `delete_user`, `change_password`, `list_users`, `set_user_access`, `get_db` | `app.py`, `ui/style.py`, 로그인·비밀번호 변경·케이스 목록·케이스·작업·영상 등록·사용자 관리 화면 | `src/services/*`, `test_cases.py`, 배포·권한 점검 |
+| **A** 이아림 | `save_case`, `load_case`, `load_image`, `search_cases`, `save_processing_run`, `get_processing_runs`, `save_quality_check`, `save_ai_check`, `delete_case`, `login`, `get_user_role`, `create_user`, `reset_password`, `delete_user`, `change_password`, `list_users`, `set_user_access`, `get_db` | `app.py`, `ui/style.py`, 로그인·비밀번호 변경·케이스 목록·케이스·작업·영상 등록·사용자 관리 화면 | `src/services/*`, `test_cases.py`, 배포·권한 점검 |
 | **B** 김지빈 | `apply_clahe`, `get_roi_stats` | `ui/viewer.py` (뷰어·ROI 탭) | `clahe.py`, `roi.py`, 단위 테스트 결과 |
 | **C** 박철우 | `apply_gaussian`, `check_quality`, `dicom_io.is_dicom` / `read_tags` / `to_gray`, `ai.segment.segment_chest` / `check_capture` / `draw_overlay` + 샘플 영상 확보 | `ui/quality_panel.py` (자동 점검 탭), `ui/batch_check.py` (영상 일괄 점검 화면) | `gaussian.py`, `checker.py`, `dicom_io.py`, `ai/segment.py`, `download_lidc.py`, 점검 실험표/한계, AI 모델 출처·좋은 사례·나쁜 사례·한계 |
 | **D** 이지우 | `apply_median`, `check_transition`, `transition_case`, `assign_case`, `add_review_note`, `get_case_history` | `ui/workflow_panel.py` (검토·이력 탭) | `median.py`, `workflow.py`, 상태전이/이력 테스트 |
