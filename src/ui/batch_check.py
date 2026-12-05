@@ -9,7 +9,7 @@
    - 화질 점검: `check_quality` (밝기·대비·흐림)
    - AI 촬영 점검: `segment_chest` → `check_capture` (폐 잘림, 정면 흉부 X-ray 전용)
 3. 결과 표: 통과 / 확인 필요 / AI 점검 불가 / 읽기 실패 + 사유
-4. 표에서 고른 영상을 원본과 AI 윤곽선으로 나란히 본다
+4. 표에서 고른 영상을 원본과 AI 윤곽선으로 나란히 보고, 그 오른쪽에서 그 영상의 점검 결과를 읽는다
 5. [등록하기] (계약 v2.10·v2.11): 고른 **DICOM** 영상을 **이미 실행한 점검 결과 그대로** 케이스로 등록한다.
    `save_case` → `save_quality_check` → `save_ai_check` 순서로 저장하고 점검은 다시 실행하지 않는다.
    검사 정보는 DICOM 태그(`read_tags`)로 자동 입력하므로 여러 장을 한 번에 등록한다. 한 장이 실패해도
@@ -64,7 +64,9 @@ BATCH_ROLES = ("registrar", "admin")   # 영상을 등록하는 역할 (§6.1)
 MAX_FILES = 20                          # 한 번에 점검하는 영상 수 (1장에 1~4초 걸리고, 올린 파일은 서버 메모리에 있다)
 MIN_SIDE = 32                           # §3.1 최소 크기
 PREVIEW_SIDE = 640                      # 화면에 보여 줄 영상의 긴 변 (세션에 두는 크기)
-DISPLAY_WIDTH = 480                     # 화면에 보여 주는 너비. 넓은 화면에서 늘어나 흐려지지 않게 고정한다
+DISPLAY_WIDTH = 480                     # 영상 칸의 너비(px). 넓은 화면에서 늘어나 흐려지지 않게 이 너비까지만 커진다
+INFO_MIN_WIDTH = 420                    # 결과 칸이 영상 옆에 있을 때의 최소 너비(px). 창이 좁으면 영상 칸이 먼저 줄어든다
+SIDE_BY_SIDE_FROM = 1100                # 창 너비가 이 값(px) 이상이면 결과 칸을 영상 옆에 두고, 더 좁으면 영상 아래로 내린다
 _JPEG_QUALITY = 85                      # 미리보기는 JPEG로 줄여 세션에 둔다 (20장이어도 수 MB)
 
 INTRO = ("영상 여러 장을 한 번에 올리면 장마다 화질 점검과 AI 촬영 점검을 실행합니다. "
@@ -89,6 +91,44 @@ AI_OFF_NOTE = ("AI 모델 라이브러리(torch, torchxrayvision)가 설치되�
 AI_OFF_TEXT = "실행 안 함"
 QUALITY_OK_TEXT = "경고 없음"
 CAPTURE_OK_TEXT = "폐 잘림 없음"
+OVERLAY_LEGEND = "윤곽선 색: 파랑 오른쪽 폐 · 초록 왼쪽 폐 · 빨강 심장 (영상의 오른쪽이 환자의 왼쪽)"
+
+#: 영상 칸 표시. 이 표시가 든 칸만 LAYOUT_CSS가 영상 너비로 맞춘다 (표시 자체는 화면에 보이지 않는다).
+_IMAGE_COLUMN_MARK = '<span class="pacs-batch-image-col"></span>'
+_IMAGE_COLUMN = 'div[data-testid="column"]:has(span.pacs-batch-image-col)'
+_IMAGE_ROW = 'div[data-testid="stHorizontalBlock"]:has(> div[data-testid="column"] span.pacs-batch-image-col)'
+_INFO_COLUMN = f'{_IMAGE_ROW} > div[data-testid="column"]:not(:has(span.pacs-batch-image-col))'
+_FULLSCREEN = '[data-testid="stFullScreenFrame"]:has(button[title="Exit fullscreen"])'       # 전체화면(⛶)으로 연 영상
+_NOT_FULLSCREEN = '[data-testid="stFullScreenFrame"]:not(:has(button[title="Exit fullscreen"]))'
+#: [영상 열어 보기]의 배치 CSS (표시가 든 영상 칸과 그 줄의 결과 칸에만 적용)
+#: 1. 영상 칸은 DISPLAY_WIDTH까지만 커지고, 결과 칸이 남는 너비를 모두 쓴다. 칸을 창 너비의 비율로 나누면
+#:    넓은 창에서 두 영상이 멀리 떨어지고 오른쪽이 비었다. st.image에 너비를 숫자로 주지 않는 이유:
+#:    Streamlit이 영상 자체를 그 크기로 줄여 보내서 전체화면(⛶)에서도 작게 보인다.
+#: 2. 창이 SIDE_BY_SIDE_FROM 이상이면 한 줄에 두고, 너비가 모자라면 영상 칸이 줄어든다 (결과 칸은 INFO_MIN_WIDTH 유지).
+#:    그보다 좁으면 영상 두 장이 한 줄을 나눠 쓰고 결과 칸은 그 아래로 내려간다.
+#:    640px 이하에서는 Streamlit이 칸을 위아래로 쌓는 동작을 그대로 둔다.
+#: 3. 공통 스타일이 영상 둘레에 여백(8px)을 둬서 틀이 칸보다 넓어진다. 틀을 칸 안에 맞춰 옆 칸과 닿지 않게 한다.
+#: 4. 전체화면에서 영상을 화면 가운데에 둔다 (Streamlit은 왼쪽에 붙여 그린다). 표시가 든 칸의 영상에만 건다.
+LAYOUT_CSS = (
+    "<style>"
+    "@media (min-width: 641px) {"
+    f" {_IMAGE_COLUMN} {{ flex: 0 1 {DISPLAY_WIDTH}px !important; width: {DISPLAY_WIDTH}px !important;"
+    " min-width: 0 !important; }"
+    f" {_INFO_COLUMN} {{ flex: 1 0 {INFO_MIN_WIDTH}px !important; width: auto !important;"
+    f" min-width: {INFO_MIN_WIDTH}px !important; }} }}"
+    f"@media (min-width: {SIDE_BY_SIDE_FROM}px) {{ {_IMAGE_ROW} {{ flex-wrap: nowrap !important; }} }}"
+    f"@media (min-width: 641px) and (max-width: {SIDE_BY_SIDE_FROM - 1}px) {{"
+    f" {_IMAGE_ROW} {{ flex-wrap: wrap !important; }}"
+    f" {_IMAGE_COLUMN} {{ flex-basis: calc(50% - 0.5rem - 1px) !important; max-width: {DISPLAY_WIDTH}px; }} }}"
+    # Streamlit은 영상과 캡션에 칸 너비를 px로 직접 적으므로 !important로 덮는다. 전체화면일 때는 그대로 둔다.
+    f" {_IMAGE_COLUMN} {_NOT_FULLSCREEN}"
+    ' [data-testid="stImage"] { box-sizing: border-box; max-width: 100%; }'
+    f' {_IMAGE_COLUMN} {_NOT_FULLSCREEN} [data-testid="stImage"] img,'
+    f' {_IMAGE_COLUMN} {_NOT_FULLSCREEN} [data-testid="stImageCaption"] {{ width: 100% !important; }}'
+    ' div[data-testid="element-container"]:has(span.pacs-batch-image-col) { display: none; }'
+    f" {_IMAGE_COLUMN} {_FULLSCREEN} > div {{ justify-content: center; }}"
+    "</style>"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -388,8 +428,12 @@ def _open_case(case_id: str, image_id: str) -> None:
     st.session_state["nav_screen"] = "case"
 
 
+def _row_title(row: dict) -> str:
+    return f'{row["number"]}. {row["name"]}'
+
+
 def _row_label(row: dict) -> str:
-    return f'{row["number"]}. {row["name"]} ({STATUS_LABELS[row["status"]][0]})'
+    return f'{_row_title(row)} ({STATUS_LABELS[row["status"]][0]})'
 
 
 def _register_picked(eligible: list[dict], labels: list[str], uploads: dict, registered_by: str) -> None:
@@ -472,18 +516,37 @@ def _show_results(results: dict, uploads: dict, user: dict) -> None:
     st.markdown("**영상 열어 보기**")
     labels = [_row_label(row) for row in viewable]
     picked = st.selectbox("영상 선택", labels, key="batch_pick")
-    row = viewable[labels.index(picked)] if picked in labels else viewable[0]
-    left, right = st.columns(2)
-    left.image(row["preview"], caption=f'원본 · {row["size"]}px', width=DISPLAY_WIDTH)
+    _render_detail(viewable[labels.index(picked)] if picked in labels else viewable[0])
+
+
+def _render_detail(row: dict) -> None:
+    """고른 영상 한 장: 왼쪽에 원본과 AI 윤곽선을 붙여 놓고, 오른쪽 남는 칸에 그 영상의 점검 결과를 쓴다.
+
+    윤곽선이 없으면(AI를 실행하지 않았거나 모델을 불러오지 못함) 원본 한 장과 결과 칸만 그린다.
+    """
+    st.markdown(LAYOUT_CSS, unsafe_allow_html=True)
+    pictures = [(row["preview"], f'원본 · {row["size"]}px')]
     if row["overlay"]:
-        right.image(row["overlay"], caption="AI가 찾은 폐·심장 윤곽선 (파랑 오른쪽 폐 · 초록 왼쪽 폐 · 빨강 심장, "
-                                            "영상의 오른쪽이 환자의 왼쪽)", width=DISPLAY_WIDTH)
-    st.markdown(f'결과 {status_badge(row["status"])} · 화질 점검: {html.escape(quality_text(row))} · '
-                f'AI 촬영 점검: {html.escape(capture_text(row))}', unsafe_allow_html=True)
-    done = st.session_state.get("batch_registered", {}).get(row.get("digest"))
-    if done:                       # 등록한 영상이면 그 케이스를 바로 열 수 있다
-        st.caption(f'"{done["case_label"]}" 케이스로 등록한 영상입니다.')
-        st.button("이 케이스 열기", key="batch_reg_open", on_click=_open_case, args=(done["case_id"], done["image_id"]))
+        pictures.append((row["overlay"], "AI가 찾은 폐·심장 윤곽선"))
+    *picture_cols, info = st.columns(len(pictures) + 1)      # 실제 너비는 LAYOUT_CSS가 정한다
+    for col, (picture, caption) in zip(picture_cols, pictures):
+        with col:
+            st.markdown(_IMAGE_COLUMN_MARK, unsafe_allow_html=True)
+            st.image(picture, caption=caption, use_column_width=True)
+
+    with info:
+        st.markdown(f'**{html.escape(_row_title(row))}** · 결과 {status_badge(row["status"])}', unsafe_allow_html=True)
+        st.caption(f'영상 크기 {row["size"]}px')
+        st.markdown(f"화질 점검: {html.escape(quality_text(row))}")
+        st.markdown(f"AI 촬영 점검: {html.escape(capture_text(row))}")
+        if row["overlay"]:
+            st.caption(OVERLAY_LEGEND)
+
+        done = st.session_state.get("batch_registered", {}).get(row.get("digest"))
+        if done:                       # 등록한 영상이면 그 케이스를 바로 열 수 있다
+            st.caption(f'"{done["case_label"]}" 케이스로 등록한 영상입니다.')
+            st.button("이 케이스 열기", key="batch_reg_open", on_click=_open_case,
+                      args=(done["case_id"], done["image_id"]))
 
 
 def render() -> None:
