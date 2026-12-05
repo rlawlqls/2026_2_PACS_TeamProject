@@ -68,6 +68,40 @@ def test_work_screen_has_case_tabs_and_back(monkeypatch):
     assert len(at.tabs) == 0 and any(b.key == "case_view_work" for b in at.button)
 
 
+def test_browser_back_restores_case_then_list(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+
+    at.button(key="case_list_open_case_dev_normal").click().run()
+    assert at.query_params["route"] == ["case:case_dev_normal"]  # Streamlit 1.32 AppTest는 단일 값도 list
+
+    at.button(key="case_view_work").click().run()
+    assert at.query_params["route"] == ["work:case_dev_normal"]
+    assert len(at.tabs) == 3
+
+    # 브라우저 뒤로 가기가 URL을 이전 기록으로 바꾼 상황을 AppTest에서 재현한다.
+    at.query_params["route"] = "case:case_dev_normal"
+    at.run()
+    assert at.session_state["nav_screen"] == "case" and len(at.tabs) == 0
+
+    at.query_params.clear()  # 첫 목록 화면은 route가 없었다.
+    at.run()
+    assert at.session_state["nav_screen"] == "list"
+    assert any(e.value == "케이스 목록" for e in at.subheader)
+
+
+def test_refresh_restores_work_screen_from_route(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.query_params["route"] = "work:case_dev_normal"
+    at.run()
+
+    assert not at.exception
+    assert at.session_state["nav_screen"] == "work"
+    assert at.session_state["selected_case_id"] == "case_dev_normal"
+    assert [tab.label for tab in at.tabs] == ["영상 뷰어·ROI", "자동 점검", "검토·이력"]
+
+
 @pytest.mark.parametrize("role, uid, status, assigned, expected", [
     ("admin", "a", "registered", None, False),          # 배정 전에는 작업 화면 없음
     ("admin", "a", "assigned", "r1", True),
