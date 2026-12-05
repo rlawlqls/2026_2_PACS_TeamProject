@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from src.ui import case_view
+from src.ui import case_list, case_view, case_work, style
 
 APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
 
@@ -66,6 +66,60 @@ def test_work_screen_has_case_tabs_and_back(monkeypatch):
     assert [t.label for t in at.tabs] == ["영상 뷰어·ROI", "자동 점검", "검토·이력"]
     at.button(key="case_work_back").click().run()
     assert len(at.tabs) == 0 and any(b.key == "case_view_work" for b in at.button)
+
+
+def test_history_restores_cases_without_clearing_login_or_session_data(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    sent = []
+    event = None
+
+    def history_component(**args):
+        sent.append(args)
+        return event
+
+    monkeypatch.setattr(style, "_HISTORY", history_component)
+    monkeypatch.setattr(case_list, "render", lambda: None)
+    monkeypatch.setattr(case_view, "render", lambda: None)
+    monkeypatch.setattr(case_work, "render", lambda: False)
+    user = {"uid": "reviewer", "role": "reviewer", "display_name": "검토자"}
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["auth_user"] = user
+    at.session_state["draft"] = "검토 중인 메모"
+    at.run()
+    scope = sent[-1]["scope"]
+
+    for screen, case in (("case", "one"), ("work", "one"), ("case", "two")):
+        at.session_state["nav_screen"] = screen
+        at.session_state["selected_case_id"] = case
+        at.session_state["selected_image_id"] = f"image_{case}"
+        at.run()
+
+    for number, screen, case in ((2, "work", "one"), (1, "case", "one"), (0, "list", None), (3, "case", "two")):
+        event = {"scope": scope, "entry": number, "id": f"event:{number}"}
+        at.run()
+        assert at.session_state["nav_screen"] == screen
+        assert at.session_state["auth_user"] == user
+        assert at.session_state["draft"] == "검토 중인 메모"
+        if case:
+            assert at.session_state["selected_case_id"] == case
+            assert at.session_state["selected_image_id"] == f"image_{case}"
+        else:
+            assert "selected_case_id" not in at.session_state
+    assert all(set(args) == {"scope", "entry", "screen", "key"} for args in sent)
+    assert not at.exception
+
+
+@pytest.mark.parametrize("route", ["work", "work:case_other", "work:missing", "users"])
+def test_direct_url_keeps_reviewer_on_case_list(monkeypatch, route):
+    monkeypatch.setenv("APP_ENV", "production")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["auth_user"] = {"uid": "reviewer", "role": "reviewer", "display_name": "검토자"}
+    at.query_params["route"] = route
+    at.run()
+
+    assert not at.exception and len(at.tabs) == 0
+    assert "selected_case_id" not in at.session_state
+    assert any(e.value == "케이스 목록" for e in at.subheader)
 
 
 @pytest.mark.parametrize("role, uid, status, assigned, expected", [

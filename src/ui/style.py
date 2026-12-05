@@ -11,8 +11,11 @@
 
 import html
 import logging
+from pathlib import Path
+from uuid import uuid4
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from src.errors import (
     AppError,
@@ -26,6 +29,56 @@ from src.errors import (
 logger = logging.getLogger(__name__)
 
 APP_NAME = "영상 품질 자동 점검"
+
+_NAV_SCREENS = {"list", "case", "work", "register", "batch", "users", "password"}
+_CASE_SCREENS = {"case", "work"}
+_HISTORY = components.declare_component(
+    "browser_history", path=str(Path(__file__).with_name("browser_history"))
+)
+_SELECTION_KEYS = ("selected_case_id", "selected_image_id")
+
+
+def sync_navigation() -> str:
+    """브라우저 기록을 현재 세션의 화면과 선택에 연결한다.
+
+    URL에는 화면 이름만 쓴다. 케이스와 영상은 기존 조회 권한 검사를 거치며,
+    기록에 대응하는 선택 값은 Python 세션 안에만 보관한다.
+    """
+    state = st.session_state
+    if "_nav_history" not in state:
+        state["_nav_history"] = {
+            "scope": uuid4().hex, "entries": [], "current": None, "seen": None,
+        }
+    history = state["_nav_history"]
+    screen = state.get("nav_screen", "list")
+    if screen not in _NAV_SCREENS:
+        screen = "list"
+    selection = tuple(state.get(key) for key in _SELECTION_KEYS) if screen in _CASE_SCREENS else (None, None)
+    snapshot = (screen, *selection)
+    entries = history["entries"]
+    current = history["current"]
+    if current is None or entries[current] != snapshot:
+        current = history["current"] = len(entries)
+        entries.append(snapshot)
+
+    event = _HISTORY(scope=history["scope"], entry=current, screen=screen, key="pacs_browser_history")
+    if not isinstance(event, dict) or event.get("scope") != history["scope"]:
+        return screen
+    event_id, entry = event.get("id"), event.get("entry")
+    if not isinstance(event_id, str) or event_id == history["seen"]:
+        return screen
+    history["seen"] = event_id
+    if type(entry) is not int or not 0 <= entry < len(entries) or entry == current:
+        return screen
+
+    history["current"] = entry
+    state["nav_screen"], *selection = entries[entry]
+    for key, value in zip(_SELECTION_KEYS, selection):
+        if value is None:
+            state.pop(key, None)
+        else:
+            state[key] = value
+    st.rerun()
 
 # 예외 메시지가 비어 있을 때 보여 줄 기본 한국어 안내
 _DEFAULT_ERROR_MESSAGES = {

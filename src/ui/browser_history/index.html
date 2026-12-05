@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>화면 이동 기록</title></head>
+<body>
+<script>
+(() => {
+  const host = window.parent;
+  const stateKey = "pacsNavigation";
+  let current = null;
+  let sequence = 0;
+  const instance = crypto.randomUUID?.() ?? String(performance.timeOrigin);
+
+  function send(type, data = {}) {
+    host.postMessage({isStreamlitMessage: true, type, ...data}, window.location.origin);
+  }
+
+  // 앱 이동만 새 방문 기록을 만든다. 뒤로/앞으로 복원할 때는 기존 기록을 그대로 쓴다.
+  function render({scope, entry, screen}) {
+    if (current?.scope === scope && current.entry === entry) return;
+    const existing = host.history.state?.[stateKey];
+    if (existing?.scope !== scope || existing.entry !== entry) {
+      const url = new URL(host.location.href);
+      if (screen === "list") url.searchParams.delete("route");
+      else url.searchParams.set("route", screen);
+      url.hash = "";
+      const state = {...host.history.state, [stateKey]: {scope, entry}};
+      if (existing?.scope === scope) host.history.pushState(state, "", url);
+      else host.history.replaceState(state, "", url);
+    }
+    current = {scope, entry};
+  }
+
+  function onPopState(event) {
+    const target = event.state?.[stateKey];
+    if (!current || target?.scope !== current.scope) return;
+    send("streamlit:setComponentValue", {
+      dataType: "json",
+      value: {scope: target.scope, entry: target.entry, id: `${instance}:${++sequence}`},
+    });
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source === host && event.origin === window.location.origin
+        && event.data?.type === "streamlit:render") render(event.data.args);
+  });
+  host.addEventListener("popstate", onPopState);
+  window.addEventListener("pagehide", () => host.removeEventListener("popstate", onPopState));
+  send("streamlit:componentReady", {apiVersion: 1});
+  send("streamlit:setFrameHeight", {height: 0});
+})();
+</script>
+</body>
+</html>
