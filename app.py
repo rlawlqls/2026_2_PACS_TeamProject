@@ -59,7 +59,7 @@ if user.get("must_change_password") and not dev_mode:
 # [사용자 관리] (관리자만) → 사용자 관리 화면 (가입 승인·역할·비활성화)
 # [영상 일괄 점검] (접수 담당·관리자) → 일괄 점검 화면 (C, 여러 장 → 화질·AI 촬영 점검, 저장하지 않음)
 # 화면 상태는 session_state["nav_screen"]에 두고, style.sync_navigation()이 URL의 route와 맞춘다.
-# 이 URL 기록으로 브라우저 뒤로·앞으로 가기와 새로고침에서도 같은 화면을 복원한다 (#111).
+# 뒤로·앞으로 가기는 현재 로그인 세션 안에서 화면을 복원한다 (#111).
 # 헤더 [비밀번호 변경] → 비밀번호 변경 화면 (임시 비밀번호로 처음 로그인하면 이 화면만 보인다)
 
 WORK_TABS = [
@@ -69,7 +69,6 @@ WORK_TABS = [
 ]
 
 screen = style.sync_navigation()
-style.enable_browser_history()
 if screen == "register" and user.get("role") in ("registrar", "admin"):
     register.render()
 elif screen == "batch" and user.get("role") in batch_check.BATCH_ROLES:  # 계약 v2.9 §6.1·§7

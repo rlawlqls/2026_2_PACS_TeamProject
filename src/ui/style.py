@@ -11,6 +11,8 @@
 
 import html
 import logging
+from pathlib import Path
+from uuid import uuid4
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -30,92 +32,53 @@ APP_NAME = "영상 품질 자동 점검"
 
 _NAV_SCREENS = {"list", "case", "work", "register", "batch", "users", "password"}
 _CASE_SCREENS = {"case", "work"}
-_NAV_ROUTE_KEY = "_nav_route"
-_NAV_SCREEN_KEY = "_nav_screen"
-_NAV_CASE_KEY = "_nav_case_id"
-
-
-def _route_value(screen: str, case_id: str | None) -> str:
-    """화면 상태를 브라우저 방문 기록에 넣을 단일 query parameter 값으로 만든다."""
-    if screen in _CASE_SCREENS and case_id:
-        return f"{screen}:{case_id}"
-    return screen if screen in _NAV_SCREENS else "list"
-
-
-def _route_state(route: str | None) -> tuple[str, str | None]:
-    """URL의 route 값을 허용된 화면과 케이스 ID로 해석한다. 잘못된 값은 목록으로 보낸다."""
-    if not route:
-        return "list", None
-    screen, separator, case_id = route.partition(":")
-    if screen not in _NAV_SCREENS:
-        return "list", None
-    if screen in _CASE_SCREENS:
-        return (screen, case_id) if separator and case_id else ("list", None)
-    return screen, None
+_HISTORY = components.declare_component(
+    "browser_history", path=str(Path(__file__).with_name("browser_history"))
+)
+_SELECTION_KEYS = ("selected_case_id", "selected_image_id")
 
 
 def sync_navigation() -> str:
-    """session_state 화면 이동과 브라우저의 뒤로·앞으로 가기를 양방향으로 맞춘다.
+    """브라우저 기록을 현재 세션의 화면과 선택에 연결한다.
 
-    버튼 콜백이 ``nav_screen``을 바꾸면 query parameter 하나를 갱신해 방문 기록을
-    남긴다. 브라우저 뒤로·앞으로 가기로 query parameter가 바뀌면 반대로 세션을
-    복원한다. 최초 실행에서는 URL이 있으면 새로고침·공유 URL로 보고 URL을 우선한다.
+    URL에는 화면 이름만 쓴다. 케이스와 영상은 기존 조회 권한 검사를 거치며,
+    기록에 대응하는 선택 값은 Python 세션 안에만 보관한다.
     """
-    route = st.query_params.get("route")
-    screen = str(st.session_state.get("nav_screen", "list"))
-    case_id = st.session_state.get("selected_case_id")
+    state = st.session_state
+    if "_nav_history" not in state:
+        state["_nav_history"] = {
+            "scope": uuid4().hex, "entries": [], "current": None, "seen": None,
+        }
+    history = state["_nav_history"]
+    screen = state.get("nav_screen", "list")
+    if screen not in _NAV_SCREENS:
+        screen = "list"
+    selection = tuple(state.get(key) for key in _SELECTION_KEYS) if screen in _CASE_SCREENS else (None, None)
+    snapshot = (screen, *selection)
+    entries = history["entries"]
+    current = history["current"]
+    if current is None or entries[current] != snapshot:
+        current = history["current"] = len(entries)
+        entries.append(snapshot)
 
-    if _NAV_ROUTE_KEY not in st.session_state:
-        if route is not None:
-            screen, case_id = _route_state(route)
-            st.session_state["nav_screen"] = screen
-            if case_id:
-                st.session_state["selected_case_id"] = case_id
-        st.session_state[_NAV_ROUTE_KEY] = route
-        st.session_state[_NAV_SCREEN_KEY] = screen
-        st.session_state[_NAV_CASE_KEY] = case_id
+    event = _HISTORY(scope=history["scope"], entry=current, screen=screen, key="pacs_browser_history")
+    if not isinstance(event, dict) or event.get("scope") != history["scope"]:
+        return screen
+    event_id, entry = event.get("id"), event.get("entry")
+    if not isinstance(event_id, str) or event_id == history["seen"]:
+        return screen
+    history["seen"] = event_id
+    if type(entry) is not int or not 0 <= entry < len(entries) or entry == current:
         return screen
 
-    previous_route = st.session_state.get(_NAV_ROUTE_KEY)
-    previous_screen = st.session_state.get(_NAV_SCREEN_KEY, "list")
-    previous_case = st.session_state.get(_NAV_CASE_KEY)
-
-    if route != previous_route:
-        # 주소가 먼저 바뀌었으므로 브라우저 뒤로·앞으로 가기다.
-        screen, case_id = _route_state(route)
-        st.session_state["nav_screen"] = screen
-        if case_id:
-            st.session_state["selected_case_id"] = case_id
-    elif screen != previous_screen or (screen in _CASE_SCREENS and case_id != previous_case):
-        # 세션이 먼저 바뀌었으므로 앱 버튼으로 이동했다. 값 하나만 써서 기록도 하나만 남긴다.
-        route = _route_value(screen, case_id)
-        st.query_params["route"] = route
-
-    st.session_state[_NAV_ROUTE_KEY] = route
-    st.session_state[_NAV_SCREEN_KEY] = screen
-    st.session_state[_NAV_CASE_KEY] = case_id
-    return screen
-
-
-def enable_browser_history() -> None:
-    """Streamlit 1.32가 같은 페이지의 뒤로·앞으로 가기를 놓치지 않도록 URL을 다시 연다.
-
-    ``st.query_params``는 방문 기록을 만들지만 1.32에서는 popstate만으로 Python 앱을
-    재실행하지 않는다. 부모 창에 리스너를 한 번만 붙여 현재 URL로 새로고침하면,
-    다음 실행에서 ``sync_navigation``이 route를 읽어 이전 화면을 복원한다.
-    """
-    components.html(
-        """
-<script>
-const host = window.parent;
-if (!host.__pacsHistoryListener) {
-  host.__pacsHistoryListener = true;
-  host.addEventListener("popstate", () => host.location.reload());
-}
-</script>
-""",
-        height=0,
-    )
+    history["current"] = entry
+    state["nav_screen"], *selection = entries[entry]
+    for key, value in zip(_SELECTION_KEYS, selection):
+        if value is None:
+            state.pop(key, None)
+        else:
+            state[key] = value
+    st.rerun()
 
 # 예외 메시지가 비어 있을 때 보여 줄 기본 한국어 안내
 _DEFAULT_ERROR_MESSAGES = {
