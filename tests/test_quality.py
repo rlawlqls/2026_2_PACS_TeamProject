@@ -584,8 +584,20 @@ def ai_fake_probs(lung_bottom: int = 400, heart: bool = True) -> np.ndarray:
 
 @pytest.fixture
 def ai_panel(monkeypatch):
-    """케이스 1개가 선택된 자동 점검 탭 + 가짜 AI 모델. state["probs"]를 바꾸면 추론 결과가 바뀐다."""
-    state = {"probs": ai_fake_probs(), "calls": 0}
+    """케이스 1개가 선택된 자동 점검 탭 + 가짜 AI 모델. state["probs"]를 바꾸면 추론 결과가 바뀐다.
+
+    AI 결과 저장(save_ai_check, A의 함수)은 가짜로 바꿔 state["saved"]에 호출 내용을 모은다.
+    state["save_error"]에 예외를 넣으면 저장이 그 예외로 실패한다.
+    """
+    state = {"probs": ai_fake_probs(), "calls": 0, "saved": [], "save_error": None}
+
+    def save_ai_check(image_id, capture, model, actor_uid=None):
+        if state["save_error"] is not None:
+            raise state["save_error"]
+        state["saved"].append({"image_id": image_id, "capture": capture, "model": model, "actor_uid": actor_uid})
+        return f"ai_{len(state['saved'])}"
+
+    monkeypatch.setattr(cases, "save_ai_check", save_ai_check)
 
     def predict(gray):
         state["calls"] += 1
@@ -595,7 +607,8 @@ def ai_panel(monkeypatch):
     monkeypatch.setattr(segment, "_predict", predict)
     monkeypatch.setattr(cases, "load_case",
                         lambda case_id, *, actor_uid: {"case_id": case_id, "image_id": f"img_{case_id}",
-                                                       "case_label": "AI", "latest_quality_status": "pass"})
+                                                       "case_label": "AI", "latest_quality_status": "pass",
+                                                       "latest_ai_status": "pass"})   # 등록할 때 저장된 AI 점검 결과
     monkeypatch.setattr(cases, "load_image", lambda image_id: make_samples(seed=0)["normal"].copy())
     state["at"] = run_panel('st.session_state["selected_case_id"] = st.session_state.get("pick", "case_a")')
     return state
@@ -622,8 +635,8 @@ def test_ai_touch_rows_follow_check_capture_result():
 def test_ai_section_does_not_run_model_until_button_is_pressed(ai_panel):
     at = ai_panel["at"]
     assert not at.exception and ai_panel["calls"] == 0
-    assert any("버튼을 누르면 이 영상에 AI 모델을 실행합니다" in c for c in texts(at.caption))
-    assert "quality_ai_cache" not in at.session_state
+    assert any("버튼을 누르면 이 영상에 AI 모델을 다시 실행하고 결과를 저장합니다" in c for c in texts(at.caption))
+    assert "quality_ai_cache" not in at.session_state and ai_panel["saved"] == []
 
 
 def test_ai_section_shows_pass_result_after_button(ai_panel):
@@ -660,7 +673,7 @@ def test_ai_section_discards_result_when_another_image_is_selected(ai_panel):
     at.session_state["pick"] = "case_b"
     at = at.run()
     assert "quality_ai_cache" not in at.session_state
-    assert any("버튼을 누르면 이 영상에 AI 모델을 실행합니다" in c for c in texts(at.caption))
+    assert any("버튼을 누르면 이 영상에 AI 모델을 다시 실행하고 결과를 저장합니다" in c for c in texts(at.caption))
 
 
 def test_ai_section_explains_when_libraries_are_not_installed(ai_panel, monkeypatch):
@@ -694,3 +707,4 @@ def test_ai_section_shows_plain_message_for_unexpected_error(ai_panel, monkeypat
     assert any("예상하지 못한 오류가 발생했습니다" in e for e in texts(at.error))
     assert not any("secret-path" in e for e in texts(at.error))     # 내부 오류 문구는 화면에 내보내지 않는다
     assert "quality_ai_cache" not in at.session_state
+
