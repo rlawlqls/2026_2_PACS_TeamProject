@@ -64,11 +64,14 @@ STATUS_LABELS = {
 BATCH_ROLES = ("registrar", "admin")   # 영상을 등록하는 역할 (§6.1)
 MAX_FILES = 20                          # 한 번에 점검하는 영상 수 (1장에 1~4초 걸리고, 올린 파일은 서버 메모리에 있다)
 MIN_SIDE = 32                           # §3.1 최소 크기
-PREVIEW_SIDE = 640                      # 화면에 보여 줄 영상의 긴 변 (세션에 두는 크기)
+#: 화면에 보여 줄 영상의 긴 변 (세션에 두는 크기). 전체화면(⛶)은 영상을 이 크기까지만 키우므로,
+#: 640이면 넓은 화면 한가운데에 작게 보였다. 자동 점검 탭의 미리보기와 같은 크기로 맞춘다.
+PREVIEW_SIDE = 1024
 DISPLAY_WIDTH = 480                     # 영상 칸의 너비(px). 넓은 화면에서 늘어나 흐려지지 않게 이 너비까지만 커진다
 INFO_MIN_WIDTH = 420                    # 결과 칸이 영상 옆에 있을 때의 최소 너비(px). 창이 좁으면 영상 칸이 먼저 줄어든다
+FULLSCREEN_MARGIN = 96                  # 전체화면에서 영상 위아래로 남기는 높이(px): 영상 틀의 여백과 캡션 한 줄
 SIDE_BY_SIDE_FROM = 1100                # 창 너비가 이 값(px) 이상이면 결과 칸을 영상 옆에 두고, 더 좁으면 영상 아래로 내린다
-_JPEG_QUALITY = 85                      # 미리보기는 JPEG로 줄여 세션에 둔다 (20장이어도 수 MB)
+_JPEG_QUALITY = 85                      # 미리보기는 JPEG로 줄여 세션에 둔다 (원본+윤곽선 한 장에 약 0.3MB, 20장이면 약 6MB)
 
 INTRO = ("영상 여러 장을 한 번에 올리면 장마다 화질 점검과 AI 촬영 점검을 실행합니다. "
          "사람은 '확인 필요'로 나온 영상만 열어 보면 됩니다.")
@@ -110,6 +113,7 @@ _NOT_FULLSCREEN = '[data-testid="stFullScreenFrame"]:not(:has(button[title="Exit
 #:    640px 이하에서는 Streamlit이 칸을 위아래로 쌓는 동작을 그대로 둔다.
 #: 3. 공통 스타일이 영상 둘레에 여백(8px)을 둬서 틀이 칸보다 넓어진다. 틀을 칸 안에 맞춰 옆 칸과 닿지 않게 한다.
 #: 4. 전체화면에서 영상을 화면 가운데에 둔다 (Streamlit은 왼쪽에 붙여 그린다). 표시가 든 칸의 영상에만 건다.
+#:    영상 높이는 캡션 자리를 남기고 창 높이까지만 쓴다 (Streamlit은 창 높이를 다 써서 캡션이 화면 밖으로 밀린다).
 LAYOUT_CSS = (
     "<style>"
     "@media (min-width: 641px) {"
@@ -130,6 +134,7 @@ LAYOUT_CSS = (
     f" {_INFO_COLUMN} td:last-child {{ white-space: nowrap; }}"      # 좁은 칸에서도 판정은 한 줄로 읽는다
     ' div[data-testid="element-container"]:has(span.pacs-batch-image-col) { display: none; }'
     f" {_IMAGE_COLUMN} {_FULLSCREEN} > div {{ justify-content: center; }}"
+    f" {_IMAGE_COLUMN} {_FULLSCREEN} img {{ max-height: calc(100vh - {FULLSCREEN_MARGIN}px) !important; }}"
     "</style>"
 )
 
