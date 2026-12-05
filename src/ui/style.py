@@ -175,6 +175,10 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
   align-items: center; border-top: 1px solid #EDF1F4; padding-top: 8px; margin-top: -4px;
 }}
 .pacs-row-cell {{ line-height: 1.45; }}
+/* 목록 칸의 글자 상자: Streamlit 마크다운의 아래 여백(-16px) 때문에 글자가 줄 높이 밖으로 삐져나가
+   줄 가운데보다 13px 아래에 그려진다 → 여백을 0으로 해 글자·배지·[열기]가 모두 줄 가운데에 오게 한다 */
+[data-testid="stHorizontalBlock"]:has(.pacs-row-cell) [data-testid="stMarkdownContainer"],
+[data-testid="stHorizontalBlock"]:has(.pacs-row-cell) [data-testid="stMarkdownContainer"] p {{ margin-bottom: 0 !important; }}
 /* 케이스 상세: 제목 줄과 진행 단계 */
 .pacs-detail-head {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
 .pacs-detail-title {{ font-size: 20px; font-weight: 700; }}
