@@ -416,6 +416,54 @@ def test_panel_with_large_lidc_image_has_no_small_image_note(monkeypatch):
     assert max(at.session_state["quality_cache"]["thumbnail"].shape) == qp._THUMBNAIL_SIDE
 
 
+def test_preview_is_large_enough_for_fullscreen():
+    """전체화면은 영상을 원래 픽셀 크기까지만 키운다. 미리보기가 작으면 화면 한쪽에 작게 보인다."""
+    assert qp._THUMBNAIL_SIDE >= 1024 and qp._AI_OVERLAY_SIDE >= 1024
+    big = np.zeros((2000, 1700), dtype=np.uint8)
+    assert max(qp.make_thumbnail(big).shape) == qp._THUMBNAIL_SIDE
+
+
+def test_panel_draws_preview_at_column_width_in_marked_column(monkeypatch, dev_app):
+    """영상 칸에 표시를 넣어 LAYOUT_CSS가 그 칸을 px 너비로 고정하게 하고, 영상은 칸 너비로 그린다.
+    (화면을 축소·확대하면 글자와 함께 변하고, 설명은 영상 바로 옆에서 시작한다.)
+    st.image에 너비를 숫자로 주면 Streamlit이 영상을 그 크기로 줄여 보내 전체화면에서도 작게 보인다."""
+    images, columns = [], []
+    real_image, real_columns = qp.st.image, qp.st.columns
+
+    def spy_image(image, *args, **kwargs):
+        images.append(kwargs)
+        return real_image(image, *args, **kwargs)
+
+    def spy_columns(spec, *args, **kwargs):
+        columns.append((spec, kwargs))
+        return real_columns(spec, *args, **kwargs)
+
+    monkeypatch.setattr(qp.st, "image", spy_image)
+    monkeypatch.setattr(qp.st, "columns", spy_columns)
+    at = select_case(dev_app, "normal")
+    assert not at.exception
+    preview = next(k for k in images if "미리보기" in k.get("caption", ""))
+    assert preview.get("use_column_width") is True and "width" not in preview
+    assert (qp._IMAGE_INFO_COLUMNS, {"gap": "large"}) in columns
+    assert qp._PREVIEW_WIDTH < qp._THUMBNAIL_SIDE
+    assert qp._IMAGE_COLUMN_MARK in texts(at.markdown)
+
+
+def test_panel_layout_css_fixes_image_column_and_centers_only_in_fullscreen(dev_app):
+    at = select_case(dev_app, "normal")
+    css = qp.LAYOUT_CSS
+    assert css in texts(at.markdown)
+    assert f"flex: 0 0 {qp._PREVIEW_WIDTH}px" in css                           # 영상 칸을 px 너비로 고정
+    assert "span.pacs-quality-image-col" in css and "@media (min-width: 641px)" in css   # 표시한 칸만, 넓은 화면만
+    assert 'button[title="Exit fullscreen"]' in css and "justify-content: center" in css  # 전체화면일 때만 가운데
+
+
+def test_preview_cache_is_rebuilt_when_preview_size_changes(dev_app):
+    """세션에 둔 예전 크기의 미리보기를 계속 쓰지 않는다 (크기를 바꾼 뒤에도 작은 영상이 보이던 문제)."""
+    at = select_case(dev_app, "normal")
+    assert qp._THUMBNAIL_SIDE in at.session_state["quality_cache"]["key"]
+
+
 # --- 기준값 근거·오탐·미탐 재현 스크립트 (#63) -----------------------------------
 
 def _load_threshold_experiment():
