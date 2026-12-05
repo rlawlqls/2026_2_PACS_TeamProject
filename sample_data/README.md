@@ -96,6 +96,39 @@ python sample_data/download_lidc.py        # dicom_data/ 에 10케이스 저장
 
 ---
 
+## 3. 검증 실험용 영상 — 검증용 LIDC와 Montgomery
+
+기준값을 정한 영상(위 10케이스)이 아닌 영상으로 다시 확인할 때만 쓴다 (`docs/experiments/heldout_validation.md`, #97).
+앱이나 테스트에는 필요 없다.
+
+```bash
+python docs/experiments/heldout_validation_experiment.py --download    # data/ 아래에 저장 (약 1.5GB, 커밋 안 됨)
+```
+
+| 자료 | 내용 | 출처·이용 조건 |
+|---|---|---|
+| 검증용 LIDC | LIDC-IDRI DX 목록에서 위 10케이스를 뺀 뒤 앞에서부터 50명, 114장 → `data/heldout/dicom/` | 2절과 같다 (CC BY 3.0) |
+| Montgomery County CXR Set | 정면 흉부 X-ray 138장(정상 80, 결핵 소견 58)과 사람이 그린 좌·우 폐 마스크 → `data/external/montgomery/` | 미국 National Library of Medicine 공개. ReadMe의 조건: **연구 그룹 밖으로 데이터를 공유하지 말 것**, 오류를 발견하면 알릴 것, 아래 논문 2편을 인용할 것. 확인일 2026-12-05 |
+| Montgomery 심장 마스크 | 같은 138장의 심장 마스크 → `data/external/montgomery/heart_physionet/` | PhysioNet, Open Data Commons Attribution License v1.0. 확인일 2026-12-05 |
+
+Montgomery 영상과 마스크는 저장소, 보고서 첨부, 채팅 어디에도 올리지 않는다. 보고서에는 숫자와 직접 그린 그림만 쓴다.
+
+### 인용
+
+> Jaeger, S., Karargyris, A., Candemir, S., Folio, L., Siegelman, J., Callaghan, F. M., Xue, Z., Palaniappan, K.,
+> Singh, R. K., Antani, S. K. (2014). Automatic tuberculosis screening using chest radiographs.
+> *IEEE Transactions on Medical Imaging*, 33(2), 233–245. https://doi.org/10.1109/TMI.2013.2284099
+
+> Candemir, S., Jaeger, S., Musco, J., Xue, Z., Karargyris, A., Antani, S. K., Thoma, G. R., Palaniappan, K. (2014).
+> Lung segmentation in chest radiographs using anatomical atlases with nonrigid registration.
+> *IEEE Transactions on Medical Imaging*, 33(2), 577–590. https://doi.org/10.1109/TMI.2013.2290491
+
+> Duvieusart, B., Krones, F., Parsons, G., Tarassenko, L., Papiez, B. W., Mahdi, A. (2023).
+> *Heart and lung segmentations for MIMIC-CXR/MIMIC-CXR-JPG and Montgomery County TB databases* (version 1.0.0).
+> PhysioNet. https://doi.org/10.13026/0k35-mb65
+
+---
+
 ## 주의
 
 - 분석 수치와 점검 표시는 **교육용 결과**이며, 실제 진단이나 임상 성능을 입증한 결과가 아니다.
