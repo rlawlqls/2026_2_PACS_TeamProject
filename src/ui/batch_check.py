@@ -212,6 +212,38 @@ def results_table_markdown(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def content_digest(item) -> str:
+    """올린 파일 내용의 SHA-256. 내용을 복사하지 않도록 가능하면 getbuffer로 읽는다."""
+    if hasattr(item, "getbuffer"):
+        with item.getbuffer() as view:
+            return hashlib.sha256(view).hexdigest()
+    return hashlib.sha256(item.getvalue()).hexdigest()
+
+
+def upload_signature(files: list, cache: dict | None = None) -> list[tuple[str, str]]:
+    """올린 파일 목록을 구분하는 값: 파일마다 (이름, 내용의 SHA-256).
+
+    이름만 비교하면 같은 이름으로 내용이 다른 파일을 올렸을 때 알아채지 못한다 (PR #94 리뷰).
+    화면은 누를 때마다 다시 그려지므로, cache(dict)를 주면 같은 업로드(Streamlit의 file_id)는
+    한 번만 읽고 값을 다시 쓴다. 지금 목록에 없는 업로드의 값은 cache에서 지운다.
+    """
+    signature, seen = [], set()
+    for item in files:
+        file_id = getattr(item, "file_id", None)
+        if cache is None or file_id is None:
+            digest = content_digest(item)
+        else:
+            if file_id not in cache:
+                cache[file_id] = content_digest(item)
+            digest = cache[file_id]
+            seen.add(file_id)
+        signature.append((item.name, digest))
+    if cache is not None:
+        for stale in set(cache) - seen:
+            del cache[stale]
+    return signature
+
+
 def status_badge(status: str) -> str:
     label, color = STATUS_LABELS.get(status, (str(status), "gray"))
     return f'<span class="pacs-badge {color}">{html.escape(label)}</span>'
@@ -225,26 +257,25 @@ def _to_list() -> None:
     st.session_state["nav_screen"] = "list"
 
 
-def _run_checks(files: list, use_ai: bool) -> None:
+def _run_checks(files: list, use_ai: bool, signature: list[tuple[str, str]]) -> None:
     """올린 파일을 차례로 점검해 세션에 둔다. 내용이 같은 파일은 한 번만 점검한다.
 
     파일 내용은 한 장씩 읽는다 (여러 장을 한꺼번에 읽어 메모리가 늘지 않게).
+    signature는 upload_signature(files) 값이다. 결과와 함께 두어, 나중에 올린 파일이 바뀌었는지 비교한다.
     """
     done: dict[str, dict] = {}
     rows = []
     started = time.perf_counter()
     progress = st.progress(0.0, text="점검 중입니다")
-    for number, item in enumerate(files, start=1):
-        data = item.getvalue()
-        digest = hashlib.sha256(data).hexdigest()
+    for number, (item, (name, digest)) in enumerate(zip(files, signature), start=1):
         if digest not in done:
-            done[digest] = check_one(data, use_ai=use_ai)
-        rows.append({"number": number, "name": item.name, **done[digest]})
+            done[digest] = check_one(item.getvalue(), use_ai=use_ai)
+        rows.append({"number": number, "name": name, **done[digest]})
         progress.progress(number / len(files), text=f"점검 중입니다 ({number}/{len(files)})")
     progress.empty()
     st.session_state["batch_results"] = {
         "rows": rows,
-        "names": [item.name for item in files],
+        "signature": list(signature),
         "seconds": time.perf_counter() - started,
         "used_ai": use_ai,
     }
@@ -304,13 +335,14 @@ def render() -> None:
     use_ai = segment.is_available()
     if not use_ai:
         st.info(AI_OFF_NOTE)
+    signature = upload_signature(files, st.session_state.setdefault("batch_digests", {}))
     if st.button("점검 시작", type="primary", key="batch_run", disabled=not files):
-        _run_checks(files, use_ai)
+        _run_checks(files, use_ai, signature)
     st.caption(NOT_SAVED_NOTE)
 
     results = st.session_state.get("batch_results")
     if not results:
         return
-    if results["names"] != [item.name for item in files]:
+    if results["signature"] != signature:   # 이름이 같아도 내용이 다르면 바뀐 것으로 본다
         st.info("올린 파일이 바뀌었습니다. 아래는 이전에 점검한 결과입니다. [점검 시작]을 누르면 다시 점검합니다.")
     _show_results(results)
