@@ -5,6 +5,8 @@
 흉부 X-ray 영상을 **등록 → 자동 화질 점검 → 영상 처리·ROI 분석 → 검토자 배정·검토 → 완료**까지 처리하는 웹 PACS입니다.
 초급프로젝트 팀 프로젝트 (Python + Streamlit + Firebase Authentication + Cloud Firestore + JCloud).
 
+- **배포 주소 (JCloud): <http://s.jedutools.io:54083>** — `http://`와 `:54083`까지 그대로 입력합니다 (`https://`로 열면 접속되지 않습니다). 계정은 관리자에게 받습니다.
+
 - 팀 규칙: [AGENTS.md](AGENTS.md), [docs/GIT_RULES.md](docs/GIT_RULES.md)
 - 함수·데이터·권한 계약: [docs/TEAM_CONTRACT.md](docs/TEAM_CONTRACT.md)
 - 비교 실험 기록: [docs/experiments/](docs/experiments/)
@@ -34,8 +36,8 @@
 ```text
 로그인 ─→ 케이스 목록 ─[열기]→ 케이스 화면 ─[검토 시작 / 작업 화면 열기]→ 작업 화면
               │                (진행 단계·영상·배정·삭제)                  ├ 영상 뷰어·ROI
-              ├[+ 케이스 등록]→ 영상 등록 (DICOM 태그 자동 입력·자동 점검)  ├ 자동 점검 (화질 + AI 촬영 점검)
-              ├[영상 일괄 점검]→ 여러 장 한 번에 점검 (저장하지 않음)        └ 검토·이력
+              ├[+ 케이스 등록]→ 영상 등록 (DICOM 태그 자동 입력·화질·AI 자동 점검) ├ 자동 점검 (화질 + AI 촬영 점검)
+              ├[영상 일괄 점검]→ 여러 장 한 번에 점검, DICOM은 바로 등록     └ 검토·이력
               └[사용자 관리] (관리자만) → 계정 만들기·역할·비밀번호 초기화
 ```
 
@@ -52,7 +54,7 @@
 ### 업무 상태
 
 `접수(registered)` → `배정(assigned)` → `검토 중(reviewing)` → `완료(completed)`, 예외로 `재검토 요청(needs_review)`.
-자동 화질 점검 결과(`경고 없음`/`확인 필요`)는 업무 상태와 별개이며 **의학적 판정이 아닙니다.**
+자동 화질 점검 결과(`경고 없음`/`확인 필요`)와 AI 촬영 점검 결과(`경고 없음`/`확인 필요`/`AI 점검 불가`)는 업무 상태와 별개이며 **의학적 판정이 아닙니다.**
 
 ---
 
@@ -131,7 +133,7 @@ APP_ENV=development streamlit run app.py
 python -m pytest -q
 ```
 
-- 마지막 줄이 `NNN passed, N skipped`이면 정상입니다 (2026-12-05 기준 `967 passed, 8 skipped`).
+- 마지막 줄이 `NNN passed, N skipped`이면 정상입니다 (2026-12-05 기준 `1075 passed, 8 skipped`).
 - 테스트는 실제 Firebase에 접속하지 않습니다 (가짜 Firestore·임시 폴더 사용).
 - AI 라이브러리를 설치하지 않았거나 모델 파일을 받지 않았으면 AI 실제 추론 테스트는 건너뜁니다(skipped).
 - 커밋 전에 실행하고, PR을 머지하기 직전에 최신 `main`을 합쳐 다시 실행합니다 (docs/GIT_RULES.md §5).
@@ -197,15 +199,122 @@ python sample_data/download_lidc.py
 
 ## 9. JCloud 배포·실행·복구
 
-> **작성 중 (A 이아림).** 배포 후 실제 절차로 채웁니다.
+배포 담당: A 이아림. **`main` 브랜치 코드만 배포합니다** (docs/GIT_RULES.md §7).
 
-- 서버: JCloud 인스턴스 (Ubuntu 24.04), `main` 브랜치 코드만 배포합니다 (docs/GIT_RULES.md §7).
-- 접속 주소: _(배포 후 기록)_
-- 설치·실행 순서: _(배포 후 기록 — Python 3.11 설치, clone, `pip install`, `.env`·키 파일 복사, 서비스로 등록)_
-- 업데이트: _(배포 후 기록 — `git pull` → `pip install -r requirements.txt` → 서비스 재시작)_
-- 꺼졌을 때 복구: _(배포 후 기록)_
-- 서버 사양과 AI 모델: 추론할 때 메모리 약 1.7GB, 모델 파일 273MB(처음 실행할 때 한 번 내려받음). 사양이 부족하면 서버에서는 AI를 끄고 AI 시연은 로컬에서 합니다 (TEAM_CONTRACT §11.2).
-- 배포 확인: `APP_ENV=production`으로 로그인 우회가 꺼져 있는지, 서비스를 재시작해도 데이터가 남는지 확인합니다.
+### 9.1 서버와 접속 주소
+
+| 항목 | 값 |
+|---|---|
+| 서비스 주소 | <http://s.jedutools.io:54083> (HTTP) |
+| 서버 | JCloud 인스턴스 `student.medium` — vCPU 4, 메모리 4GB, 디스크 10GB, Ubuntu 24.04 |
+| 실행 | systemd 서비스 `pacs` (서버 재부팅 시 자동 시작, 앱이 꺼지면 5초 뒤 자동 재시작) |
+| 코드·가상환경 | `/home/ubuntu/pacs`, `/home/ubuntu/pacs/.venv` (Python 3.11) |
+| 영상 저장 (`STORAGE_DIR`) | `/home/ubuntu/pacs-data` (재시작·재배포해도 유지) |
+| Firebase 키 | `/home/ubuntu/pacs-keys/` (권한 600, 저장소에 없음) |
+
+**JCloud 포트 규칙**: 인스턴스마다 공인 주소를 따로 주지 않고, `s.jedutools.io`의 정해진 바깥 포트를 서버 안 포트로 연결합니다. 바깥 포트는 서버 내부 IP(`10.0.A.BBB`)로 정해집니다 — 서버 안 `7777`(SSH) → `1ABBB`, `3000` → `4ABBB`, `8080` → `5ABBB`. 이 서버는 내부 IP가 `10.0.4.83`이라 SSH는 `14083`, 앱(서버 안 `8080`)은 **`54083`**입니다. `8501` 같은 다른 포트는 바깥에서 열리지 않으므로 앱을 `8080`으로 실행합니다.
+
+### 9.2 처음 설치 (한 번만)
+
+서버에 SSH로 들어갑니다. 키 파일은 JCloud에서 받은 `.pem`이며 저장소에 넣지 않습니다.
+
+```bash
+ssh -i <키파일.pem> -p 14083 ubuntu@s.jedutools.io
+```
+
+1. **Python 3.11** (Ubuntu 24.04 기본은 3.12)
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y software-properties-common
+   sudo add-apt-repository -y ppa:deadsnakes/ppa
+   sudo apt-get install -y python3.11 python3.11-venv python3.11-dev
+   ```
+
+2. **코드와 라이브러리** (CPU용 torch 포함 약 1.9GB)
+
+   ```bash
+   git clone https://github.com/rlawlqls/2026_2_PACS_TeamProject.git ~/pacs
+   cd ~/pacs
+   python3.11 -m venv .venv
+   .venv/bin/pip install --no-cache-dir -r requirements.txt
+   ```
+
+3. **설정 파일과 키 복사** — 내 컴퓨터에서 실행합니다. `.env`와 키 파일은 채팅·GitHub에 올리지 않고 `scp`로만 옮깁니다.
+
+   ```bash
+   ssh -i <키파일.pem> -p 14083 ubuntu@s.jedutools.io 'mkdir -p ~/pacs-keys ~/pacs-data && chmod 700 ~/pacs-keys'
+   scp -i <키파일.pem> -P 14083 <서비스계정키.json> ubuntu@s.jedutools.io:pacs-keys/firebase-key.json
+   scp -i <키파일.pem> -P 14083 .env ubuntu@s.jedutools.io:pacs/.env
+   ```
+
+   서버에서 `.env`의 아래 네 줄만 서버 값으로 바꾸고 권한을 잠급니다.
+
+   ```text
+   APP_ENV=production
+   STORAGE_BACKEND=local
+   STORAGE_DIR=/home/ubuntu/pacs-data
+   FIREBASE_SERVICE_ACCOUNT_PATH=/home/ubuntu/pacs-keys/firebase-key.json
+   ```
+
+   ```bash
+   chmod 600 ~/pacs/.env ~/pacs-keys/firebase-key.json
+   ```
+
+4. **서비스 등록** — `/etc/systemd/system/pacs.service`
+
+   ```ini
+   [Unit]
+   Description=PACS 영상 품질 자동 점검 (Streamlit)
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   User=ubuntu
+   WorkingDirectory=/home/ubuntu/pacs
+   ExecStart=/home/ubuntu/pacs/.venv/bin/streamlit run app.py --server.port 8080 --server.address 0.0.0.0 --server.headless true --browser.gatherUsageStats false
+   Restart=always
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now pacs
+   ```
+
+   `.env`는 앱이 직접 읽습니다(`src/config.py`의 `load_dotenv`). systemd의 `EnvironmentFile`은 줄 끝 주석을 값으로 읽기 때문에 쓰지 않습니다.
+
+5. **AI 모델 파일**(273MB)은 처음 AI 촬영 점검을 실행할 때 `~/.torchxrayvision/`에 내려받습니다. 서버에서 처음 실행은 약 45초, 그다음부터는 몇 초 걸립니다. 서버(4GB)에서 잰 최대 메모리는 약 1.05GB였습니다.
+
+### 9.3 업데이트 (`main`에 PR이 머지될 때마다)
+
+```bash
+ssh -i <키파일.pem> -p 14083 ubuntu@s.jedutools.io
+cd ~/pacs
+git pull --ff-only origin main
+.venv/bin/pip install --no-cache-dir -r requirements.txt   # requirements.txt가 바뀌었을 때만
+sudo systemctl restart pacs
+git rev-parse --short HEAD                                   # 배포 버전 (제출할 커밋 SHA와 같아야 함)
+```
+
+### 9.4 상태 확인과 복구
+
+| 상황 | 명령 |
+|---|---|
+| 서비스가 켜져 있나 | `systemctl status pacs` (정상: `active (running)`) |
+| 앱이 응답하나 | `curl http://localhost:8080/_stcore/health` (정상: `ok`) |
+| 최근 오류 보기 | `journalctl -u pacs -n 100 --no-pager` |
+| 다시 켜기 | `sudo systemctl restart pacs` |
+| 서버를 재부팅했을 때 | 할 일 없음 (서비스가 자동으로 켜짐). 1분 뒤 주소로 접속해 확인 |
+| 디스크 확인 | `df -h /` (영상이 쌓이면 줄어듦. 2026-12-05 기준 3.6GB 남음) |
+| 영상 백업 (내 컴퓨터에서) | `rsync -a -e "ssh -i <키파일.pem> -p 14083" ubuntu@s.jedutools.io:pacs-data/ ./backup-pacs-data/` |
+
+**배포 확인 목록**: ① 주소로 접속하면 로그인 화면이 나오고 "개발 모드" 표시가 없음 ② 역할별 계정으로 로그인 → 등록 → 배정 → 검토 → 완료 ③ `sudo systemctl restart pacs` 뒤에도 케이스와 영상이 그대로 ④ 권한 없는 화면(검토자의 사용자 관리 등)이 열리지 않음 ⑤ 서버의 `git rev-parse --short HEAD`가 제출 커밋과 같음
+
+**데이터 주의**: 배포 서버에는 LIDC-IDRI 영상과 코드로 만든 모의 영상만 올립니다. Montgomery 영상·마스크는 서버에 올리지 않습니다 (13절).
 
 ---
 
@@ -216,9 +325,10 @@ python sample_data/download_lidc.py
 ### 10.1 로그인·계정·케이스 목록·등록·저장 (A 이아림)
 
 - **로그인**: 관리자가 만든 계정으로 로그인. 첫 로그인은 비밀번호 변경 화면만 보입니다. 헤더 [비밀번호 변경]으로 언제든 바꿀 수 있습니다.
-- **케이스 목록**: 업무 구분(처리할 업무·재검토 요청·완료된 업무·전체)과 필터(케이스·검사 종류·담당 검토자·자동 점검). 역할별로 볼 수 있는 케이스만 보입니다.
-- **영상 등록**: DICOM은 환자 ID·검사 종류·설명을 태그에서 자동 입력(수정 가능), PNG·JPEG는 직접 입력. 25MB 이하. 등록하면 원본을 그대로 보관하고 자동 화질 점검을 실행합니다.
-- **케이스 화면**: 진행 단계, 영상·검사 정보, 역할별 작업(배정·검토 시작·재개). 접수 상태에서는 등록자·관리자가 케이스를 삭제할 수 있습니다.
+- **케이스 목록**: 업무 구분(처리할 업무·재검토 요청·완료된 업무·전체, 건수 표시)과 필터(케이스·검사 종류·담당 검토자·자동 점검·**AI 촬영 점검**). 역할별로 볼 수 있는 케이스만 보입니다 (접수 담당은 본인 등록 건, 검토 담당은 본인 배정 건).
+- **영상 등록**: DICOM은 환자 ID·검사 종류·설명을 태그에서 자동 입력(수정 가능), PNG·JPEG는 직접 입력. 25MB 이하. 등록하면 원본을 그대로 보관하고 **자동 화질 점검과 AI 촬영 점검(검사 종류가 X-ray일 때만)**을 실행해 결과를 저장합니다. 점검이 실패하거나 AI 라이브러리가 없어도 등록은 유지됩니다. **같은 파일은 다시 등록할 수 없습니다** (파일 내용의 SHA-256으로 판단, 다른 사람 케이스 정보는 알려 주지 않음).
+- **케이스 화면**: 진행 단계, 영상·검사 정보, 역할별 작업(배정·검토 시작·재개), [작업 화면 열기]. 접수 상태에서는 등록자·관리자가 [케이스 삭제](한 번 더 확인)로 케이스와 영상·점검·처리 기록을 함께 지울 수 있습니다. 배정된 뒤에는 지울 수 없습니다.
+- **작업 화면**: 영상 뷰어·자동 점검·검토 탭. 검토 담당은 [검토 시작] 뒤에 열 수 있고, 접수 담당에게는 영상 뷰어 탭만 보입니다.
 - **사용자 관리**(관리자): 계정 만들기, 역할 변경, 비활성화(퇴사자), 비밀번호 초기화, 삭제(업무 기록이 없는 계정만).
 
 ### 10.2 영상 뷰어·CLAHE·ROI (B 김지빈)
@@ -260,7 +370,9 @@ python sample_data/download_lidc.py
 - 뷰어는 Window/Level, 3D·MPR, DICOM 네트워크 통신을 지원하지 않습니다 (TEAM_CONTRACT §3.5).
 - 비밀번호 찾기(이메일)는 없습니다. 관리자가 비밀번호를 초기화합니다.
 - 중복 등록 방지 기능 이전에 등록된 영상은 중복 확인 대상이 아닙니다.
-- 업로드 파일은 서버 폴더(`STORAGE_DIR`)에 저장되며 백업은 별도로 하지 않습니다.
+- 업로드 파일은 서버 폴더(`STORAGE_DIR`)에 저장되며 자동 백업은 없습니다 (수동 백업 방법은 9.4절). 케이스 기록(Firestore)은 로컬 실행과 배포 서버가 함께 쓰므로, 로컬에서 등록한 영상 파일은 서버 폴더로 옮겨야 서버에서 보입니다.
+- 배포 주소는 HTTP라 브라우저에 "안전하지 않음"이 표시됩니다. JCloud는 공유 주소(`s.jedutools.io`)의 포트를 나눠 쓰는 구조라 정식 HTTPS 인증서를 적용하지 못했습니다. 시연용 계정에는 실제로 쓰는 비밀번호를 쓰지 않습니다.
+- 영상 뷰어는 알고리즘을 한 번에 하나씩 원본에 적용합니다 (여러 알고리즘을 이어서 적용하지 않음).
 - 뷰어의 ROI는 영상 위 드래그가 아니라 좌표 입력으로 정하고, 사각형만 지원합니다 (TEAM_CONTRACT §7).
 - CLAHE는 고른 영역의 잡음도 함께 키웁니다. 권장 설정은 합성 모의 영상으로 정했고 실제 DICOM으로는 아직 확인하지 않았습니다.
 - 자동 화질 점검은 잡음을 보지 않습니다. DICOM은 화면용으로 바꿀 때 밝기 범위를 다시 펼치기 때문에 어두움·너무 밝음·낮은 대비 경고가 거의 나오지 않습니다 (흐림 의심은 DICOM에서도 동작). 처음 보는 영상 114장에서는 정상 영상 2장에 흐림 의심이 잘못 나왔습니다.
