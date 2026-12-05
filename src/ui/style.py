@@ -121,6 +121,7 @@ _GLOBAL_CSS = f"""
   --pacs-green: #19744C;
   --pacs-green-bg: #E5F6ED;
   --pacs-image-bg: #131B24;
+  --pacs-action-w: 170px;   /* 오른쪽 버튼 한 칸 폭 (헤더·목록·진행 단계 줄 공통) */
 }}
 
 /* 글꼴: Pretendard (연결 안 되면 시스템 글꼴), 숫자는 고정폭으로 자리 맞춤 */
@@ -136,6 +137,13 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 [data-testid="stHeader"], [data-testid="stDecoration"] {{ display: none; }}
 /* 이 CSS를 넣는 빈 칸이 맨 위 자리를 차지하지 않게 한다 */
 .element-container:has(> .stMarkdown style) {{ display: none; }}
+
+/* 브라우저 뒤로 가기 기록 컴포넌트(#114, sync_navigation)는 보이지 않는 칸이다. Streamlit 1.32가 처음 보낸
+   높이 0을 무시해 iframe이 150px로 남으므로(#118), 칸을 흐름에서 빼서 헤더 아래에 빈 자리가 생기지 않게 한다.
+   (display:none이 아니라 크기 0이라 iframe 안의 스크립트는 그대로 동작한다) */
+.element-container:has(> iframe[title="src.ui.style.browser_history"]) {{
+  position: absolute !important; width: 0 !important; height: 0 !important; overflow: hidden; margin: 0; padding: 0;
+}}
 
 /* 상단 헤더 바 */
 .pacs-header {{
@@ -167,6 +175,10 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
   align-items: center; border-top: 1px solid #EDF1F4; padding-top: 8px; margin-top: -4px;
 }}
 .pacs-row-cell {{ line-height: 1.45; }}
+/* 목록 칸의 글자 상자: Streamlit 마크다운의 아래 여백(-16px) 때문에 글자가 줄 높이 밖으로 삐져나가
+   줄 가운데보다 13px 아래에 그려진다 → 여백을 0으로 해 글자·배지·[열기]가 모두 줄 가운데에 오게 한다 */
+[data-testid="stHorizontalBlock"]:has(.pacs-row-cell) [data-testid="stMarkdownContainer"],
+[data-testid="stHorizontalBlock"]:has(.pacs-row-cell) [data-testid="stMarkdownContainer"] p {{ margin-bottom: 0 !important; }}
 /* 케이스 상세: 제목 줄과 진행 단계 */
 .pacs-detail-head {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
 .pacs-detail-title {{ font-size: 20px; font-weight: 700; }}
@@ -176,18 +188,101 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
              border-radius: 8px; font-size: 13px; border: 1px solid #BECBD7; background: #FFFFFF; color: var(--pacs-muted); }}
 .stApp ol.pacs-steps li.pacs-step.now {{ border-color: var(--pacs-blue); background: var(--pacs-blue-bg); color: var(--pacs-blue-dark); }}
 .stApp ol.pacs-steps li.pacs-step.done {{ border-color: var(--pacs-green); background: var(--pacs-green-bg); color: var(--pacs-green); }}
-/* 헤더 옆 비밀번호 변경·로그아웃 버튼: 헤더와 세로 가운데를 맞추고 글자가 꺾이지 않게 한다 */
-/* (헤더 높이 60px, 버튼 40px → 버튼을 10px 내린다) */
-[data-testid="stHorizontalBlock"]:has(.pacs-header) > [data-testid="column"]:not(:first-child) button {{
-  margin-top: 10px;
+/* 오른쪽 버튼 줄 (앱 헤더·목록 제목·진행 단계 줄): 버튼 칸을 같은 폭으로 고정해 위아래 줄의 버튼이 줄을 맞춘다.
+   첫 칸(제목·단계)이 남는 폭을 모두 쓴다. 표시: app_header()의 .pacs-app-header 또는 action_row()의 .pacs-actions-mark.
+   (로그인 화면의 로고 줄 .pacs-header에는 적용하지 않는다) */
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header),
+[data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) {{ align-items: center; }}
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:first-child,
+[data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) > [data-testid="column"]:first-child {{
+  flex: 1 1 0 !important; width: auto !important; min-width: 0;
 }}
-[data-testid="stHorizontalBlock"]:has(.pacs-header) > [data-testid="column"]:not(:first-child) button p {{
-  white-space: nowrap;
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:not(:first-child),
+[data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) > [data-testid="column"]:not(:first-child) {{
+  flex: 0 0 var(--pacs-action-w) !important; width: var(--pacs-action-w) !important; min-width: var(--pacs-action-w);
 }}
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header) button p,
+[data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) button p {{ white-space: nowrap; }}
+.element-container:has(.pacs-actions-mark) {{ display: none; }}
+/* 진행 단계 줄: 단계 칸의 위아래 여백을 없애 오른쪽 버튼과 세로 가운데를 맞춘다 */
+[data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) ol.pacs-steps {{ margin: 0 !important; }}
+[data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark):has(ol.pacs-steps) > [data-testid="column"]:not(:first-child) button {{
+  margin-top: 16px;   /* 단계 칸(마크다운)의 아래 여백만큼 내려 가운데를 맞춘다 (Chrome에서 측정) */
+}}
+/* 헤더 옆 비밀번호 변경·로그아웃: 헤더 블록과 같은 흰 바탕·테두리·높이 */
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header) .pacs-header {{ margin-bottom: 0; min-height: 60px; box-sizing: border-box; }}
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:not(:first-child) button {{
+  height: 60px; margin-top: 8px;   /* 헤더 블록(마크다운 칸 위 여백 8px)과 위·아래 선을 맞춘다 */
+  background: #FFFFFF; border: 1px solid var(--pacs-border); border-radius: 12px;
+  color: var(--pacs-text); font-weight: 600;
+}}
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:not(:first-child) button:hover {{
+  border-color: var(--pacs-blue); color: var(--pacs-blue);
+}}
+/* 나란한 흰 카드 두 개(케이스 화면: 영상과 정보 · 할 수 있는 작업)는 높이를 맞춘다.
+   칸(column)은 이미 같은 높이로 늘어나므로, 칸 안의 블록들이 그 높이를 채우고 카드가 남는 높이를 가져간다. */
+[data-testid="stHorizontalBlock"]:has(> [data-testid="column"] > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > .element-container .pacs-card-mark) > [data-testid="column"] {{
+  & > [data-testid="stVerticalBlockBorderWrapper"],
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div,
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {{ height: 100%; }}
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlockBorderWrapper"] {{
+    flex: 1 1 auto;
+  }}
+}}
+
+/* 케이스 화면: 두 카드가 화면 아래까지 내려오고(아래 여백 = 양옆 여백 2rem), 안의 영상·글자도 그만큼 크게 */
+/* 주의: 카드 안에만 적용한다 — 표시를 '바로 그 카드의 칸'에서 찾는다 (바깥 화면 전체에 걸리지 않게) */
+.block-container:has(.pacs-case-page) {{
+  min-height: 100vh; box-sizing: border-box; padding-bottom: 2rem; display: flex; flex-direction: column;
+  & > [data-testid="stVerticalBlockBorderWrapper"],
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div {{ flex: 1 1 auto; display: flex; flex-direction: column; }}
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {{ flex: 1 1 auto; }}
+  & [data-testid="stHorizontalBlock"]:has(.pacs-case-info) {{ flex: 1 1 auto; }}
+}}
+.pacs-card-title {{ font-size: 1.2rem; font-weight: 700; margin-bottom: 4px; }}
+/* 영상은 칸 폭과 화면 높이 중 작은 쪽에 맞춘다 (카드 밖으로 넘치지 않게) */
+/* 검은 틀(stImage, 안쪽 여백 8px)의 폭을 정하고 영상은 그 틀을 채운다 → 틀과 영상 크기가 같다 */
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] {{
+  flex: 0 0 auto !important; box-sizing: border-box; width: min(100%, calc(100vh - 430px)) !important; min-width: 200px;   /* 430 = 헤더·제목·단계 줄·카드 여백 (#118 반영 후 측정) */
+}}
+/* 카드 위에 안내 줄(재검토 요청 경고, 배정·검토 시작 결과)이 있으면 그 높이(약 70px)만큼 영상을 줄인다 */
+.block-container:has(.pacs-case-page):has(> [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > .element-container [data-testid="stAlert"])
+  [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] {{
+  width: min(100%, calc(100vh - 500px)) !important;
+}}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] img {{
+  width: 100% !important; height: auto;
+}}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImageCaption"] {{
+  width: 100% !important; box-sizing: border-box; text-align: center;   /* 캡션이 원래 영상 폭으로 남아 오른쪽으로 밀리지 않게 */
+}}
+.pacs-case-meta {{ font-size: 1.1rem; line-height: 1.5; color: var(--pacs-muted); }}
+.pacs-case-meta b {{ display: inline-block; margin-top: 2px; font-size: 1.3rem; color: var(--pacs-text); }}
+.pacs-case-meta .pacs-badge {{ font-size: 0.95rem; padding: 4px 12px; }}
+@media (max-height: 760px) {{   /* 낮은 창: 검사 정보 글자가 카드 밖으로 넘치지 않게 조금 줄인다 */
+  .pacs-case-meta {{ font-size: 0.95rem; line-height: 1.35; }}
+  .pacs-case-meta b {{ font-size: 1.1rem; }}
+}}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-actions) button {{ min-height: 48px !important; }}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-actions) button p {{ font-size: 1.1rem; }}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-actions) [data-testid="stCaptionContainer"] p {{ font-size: 1rem; }}
 
 /* 좁은 화면(노트북 창을 줄였을 때·태블릿): 여백을 줄여 내용 영역을 넓힌다 */
 @media (max-width: 900px) {{
   .block-container {{ padding: 1rem 1rem 2rem; }}
+  [data-testid="stHorizontalBlock"]:has(.pacs-app-header),
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) {{ flex-wrap: wrap; row-gap: 8px; }}
+  [data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:first-child,
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) > [data-testid="column"]:first-child {{
+    flex: 1 1 100% !important; width: 100% !important;
+  }}
+  [data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:not(:first-child),
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark) > [data-testid="column"]:not(:first-child) {{
+    flex: 1 1 0 !important; width: auto !important; min-width: 0;
+  }}
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="column"] .pacs-actions-mark):has(ol.pacs-steps) > [data-testid="column"]:not(:first-child) button {{
+    margin-top: 0;
+  }}
   .stTabs [data-baseweb="tab-panel"] {{ padding: 16px; }}
   .pacs-pill {{ display: none; }}
 }}
@@ -281,7 +376,7 @@ def app_header(user: dict, dev_mode: bool = False) -> None:
     dev_pill = '<span class="pacs-pill dev">개발 모드</span>' if dev_mode else ""
     st.markdown(
         f"""
-<div class="pacs-header">
+<div class="pacs-header pacs-app-header">
   <div class="pacs-logo">P</div>
   <span class="pacs-title">{APP_NAME}</span>
   <span class="pacs-pill">교육용 시연 · 실제 진료용 아님</span>
@@ -299,6 +394,16 @@ def card():
     box = st.container(border=True)
     box.markdown('<span class="pacs-card-mark"></span>', unsafe_allow_html=True)
     return box
+
+
+def action_row(button_count: int):
+    """오른쪽에 같은 폭 버튼 칸을 둔 한 줄: (내용 칸, [버튼 칸…]). 헤더의 비밀번호 변경·로그아웃과 폭이 같다.
+
+    사용: ``main, (back,) = style.action_row(1)`` → ``with main: …`` / ``back.button(…, use_container_width=True)``
+    """
+    cols = st.columns([4] + [1] * button_count)
+    cols[0].markdown('<span class="pacs-actions-mark"></span>', unsafe_allow_html=True)
+    return cols[0], cols[1:]
 
 
 def page_header(title: str, caption: str = "") -> None:
