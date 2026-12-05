@@ -412,6 +412,129 @@ def test_screen_runs_quality_check_only_when_ai_is_not_installed(uploads, fake_m
     assert "| 1 | normal.png | 통과 | 경고 없음 | 실행 안 함 |" in table
 
 
+# ---------------------------------------------------------------------------
+# 영상 열어 보기: 영상 두 장을 왼쪽에 붙이고 오른쪽에 그 영상의 결과를 쓴다
+# ---------------------------------------------------------------------------
+def test_metrics_table_markdown_takes_verdict_from_check_quality(fake_model, sample_png):
+    normal = bc.metrics_table_markdown(bc.check_one(sample_png["normal"])["quality"]).splitlines()
+    assert normal[0] == "| 지표 | 측정값 | 기준 | 판정 |" and len(normal) == 5
+    assert [line.split(" | ")[0] for line in normal[2:]] == ["| 밝기 평균", "| 대비 (밝기 표준편차)",
+                                                              "| 선명도 (Laplacian 분산)"]
+    assert all(line.endswith("| 기준 안 |") for line in normal[2:])
+
+    quality = bc.check_one(sample_png["blur"])["quality"]
+    blur = bc.metrics_table_markdown(quality).splitlines()
+    assert blur[4].endswith("| ⚠️ 흐림 의심 |") and blur[2].endswith("| 기준 안 |")
+    assert f'| {quality["metrics"]["laplacian_variance"]:.1f} |' in blur[4]          # 측정값과 기준은 결과 그대로
+    assert f'| {quality["thresholds"]["laplacian_var_min"]:.1f} 이상 |' in blur[4]
+    assert bc.metrics_table_markdown(bc.check_one(sample_png["dark"])["quality"]).splitlines()[2].endswith("| ⚠️ 어두움 |")
+
+
+def test_metrics_table_markdown_does_not_recalculate_verdict(fake_model, sample_png):
+    """판정은 다시 계산하지 않는다: 측정값이 기준 밖이어도 reasons에 없으면 '기준 안'으로 쓴다."""
+    quality = dict(bc.check_one(sample_png["blur"])["quality"], reasons=[])
+    assert all(line.endswith("| 기준 안 |") for line in bc.metrics_table_markdown(quality).splitlines()[2:])
+
+
+def spy_layout(monkeypatch) -> dict:
+    """st.image와 st.columns에 넘긴 값을 모은다 (AppTest는 영상과 칸 너비를 보여 주지 않는다)."""
+    seen = {"images": [], "columns": []}
+    real_image, real_columns = st.image, st.columns
+
+    def image(picture, *args, **kwargs):
+        seen["images"].append(kwargs)
+        return real_image(picture, *args, **kwargs)
+
+    def columns(spec, *args, **kwargs):
+        seen["columns"].append(spec)
+        return real_columns(spec, *args, **kwargs)
+
+    monkeypatch.setattr(st, "image", image)
+    monkeypatch.setattr(st, "columns", columns)
+    return seen
+
+
+def test_screen_puts_two_pictures_together_and_results_beside_them(uploads, monkeypatch):
+    seen = spy_layout(monkeypatch)
+    at = run_screen().button(key="batch_run").click().run()
+    assert not at.exception
+    assert bc.LAYOUT_CSS in texts(at.markdown)
+    assert texts(at.markdown).count(bc._IMAGE_COLUMN_MARK) == 2                 # 원본, AI 윤곽선
+    assert seen["columns"][-1] == 3                                             # 영상 두 칸 + 결과 칸
+    assert [k["caption"] for k in seen["images"]] == ["원본 · 256×256px", "AI가 찾은 폐·심장 윤곽선"]
+    # 영상은 칸 너비로 그린다 (너비를 숫자로 주면 Streamlit이 영상을 줄여 보내 전체화면에서도 작다)
+    assert all(k.get("use_column_width") is True and "width" not in k for k in seen["images"])
+    assert any(m.startswith("**1. normal.png** · 결과 ") and "통과" in m for m in texts(at.markdown))
+    assert "영상 크기 256×256px" in texts(at.caption) and bc.OVERLAY_LEGEND in texts(at.caption)
+    assert {bc.QUALITY_OK_TEXT, bc.CAPTURE_OK_TEXT} <= set(texts(at.success))
+    table = next(m for m in texts(at.markdown) if m.startswith("| 지표 |"))
+    assert table.count("| 기준 안 |") == 3
+
+    at = at.selectbox(key="batch_pick").select("2. blur.png (확인 필요)").run()   # 화질 경고가 있는 영상
+    assert "흐림 의심" in texts(at.warning) and bc.QUALITY_OK_TEXT not in texts(at.success)
+    assert "| ⚠️ 흐림 의심 |" in next(m for m in texts(at.markdown) if m.startswith("| 지표 |"))
+    assert any(m.startswith("**2. blur.png** · 결과 ") and "확인 필요" in m for m in texts(at.markdown))
+
+
+@pytest.mark.parametrize("probs, kind, message", [
+    ({"lung_bottom": 512}, "warning", "폐가 영상 아래쪽에서 잘렸을 수 있습니다."),
+    ({"heart": False}, "info", "AI가 폐나 심장을 찾지 못했습니다. 정면 흉부 영상이 아닐 수 있습니다."),
+])
+def test_screen_shows_ai_capture_result_by_kind(uploads, fake_model, probs, kind, message):
+    del uploads[1:]
+    fake_model["probs"] = fake_probs(**probs)
+    at = run_screen().button(key="batch_run").click().run()
+    assert not at.exception and message in texts(getattr(at, kind))
+    assert bc.CAPTURE_OK_TEXT not in texts(at.success) and bc.OVERLAY_LEGEND in texts(at.caption)
+
+
+def test_screen_shows_one_picture_and_says_ai_did_not_run(uploads, fake_model, monkeypatch):
+    monkeypatch.setattr(segment, "is_available", lambda: False)
+    seen = spy_layout(monkeypatch)
+    at = run_screen().button(key="batch_run").click().run()
+    assert not at.exception
+    assert texts(at.markdown).count(bc._IMAGE_COLUMN_MARK) == 1 and seen["columns"][-1] == 2   # 원본 + 결과 칸
+    assert [k["caption"] for k in seen["images"]] == ["원본 · 256×256px"]
+    assert bc.AI_OFF_TEXT in texts(at.info) and bc.OVERLAY_LEGEND not in texts(at.caption)
+    assert bc.QUALITY_OK_TEXT in texts(at.success)                              # 화질 점검 결과는 그대로 보여 준다
+
+
+def test_screen_shows_model_load_error_in_result_column(uploads, monkeypatch):
+    def broken(gray):
+        raise NotFoundError("AI 모델 파일을 불러오지 못했습니다.")
+
+    monkeypatch.setattr(segment, "is_available", lambda: True)
+    monkeypatch.setattr(segment, "segment_chest", broken)
+    at = run_screen().button(key="batch_run").click().run()
+    assert not at.exception and "AI 모델 파일을 불러오지 못했습니다." in texts(at.info)
+    assert texts(at.markdown).count(bc._IMAGE_COLUMN_MARK) == 1
+
+
+def test_screen_escapes_file_name_in_result_title(uploads, sample_png):
+    uploads[:] = [FakeUpload("<b>x</b>.png", sample_png["normal"])]
+    at = run_screen().button(key="batch_run").click().run()
+    assert not at.exception
+    assert any(m.startswith("**1. &lt;b&gt;x&lt;/b&gt;.png** · 결과 ") for m in texts(at.markdown))
+
+
+def test_layout_css_only_touches_marked_picture_row():
+    css = bc.LAYOUT_CSS
+    assert f"flex: 0 1 {bc.DISPLAY_WIDTH}px" in css                             # 영상 칸은 이 너비까지만 커진다
+    assert f"flex: 1 0 {bc.INFO_MIN_WIDTH}px" in css                            # 결과 칸이 남는 너비를 쓴다
+    assert f"@media (min-width: {bc.SIDE_BY_SIDE_FROM}px)" in css and "flex-wrap: nowrap" in css
+    assert f"(max-width: {bc.SIDE_BY_SIDE_FROM - 1}px)" in css                  # 좁은 창에서는 결과 칸을 아래로 내린다
+    assert "@media (min-width: 641px)" in css                                   # 640px 이하는 Streamlit 동작 그대로
+    assert bc.DISPLAY_WIDTH <= bc.PREVIEW_SIDE                                  # 세션에 둔 영상보다 크게 늘리지 않는다
+    assert bc.SIDE_BY_SIDE_FROM > 641
+    # 모든 규칙을 표시가 든 칸으로 한정한다 (자동 점검 탭·영상 뷰어 등 다른 화면의 칸과 영상은 건드리지 않는다)
+    body = css.removeprefix("<style>").removesuffix("</style>")
+    selectors = [part.split("{")[-2] for part in body.split("}") if "{" in part and "@media" not in part.split("{")[-2]]
+    assert selectors and all("span.pacs-batch-image-col" in selector for selector in selectors)
+    assert "pacs-quality-image-col" not in css
+    frame_rules = [rule for rule in body.split("}") if "justify-content: center" in rule]
+    assert len(frame_rules) == 1 and 'button[title="Exit fullscreen"]' in frame_rules[0]   # 전체화면일 때만 가운데
+
+
 def test_screen_back_button_returns_to_list(monkeypatch):
     monkeypatch.setattr(st, "file_uploader", lambda *args, **kwargs: [])
     at = run_screen().button(key="batch_back").click().run()
