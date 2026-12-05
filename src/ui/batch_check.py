@@ -95,6 +95,7 @@ AI_OFF_NOTE = ("AI 모델 라이브러리(torch, torchxrayvision)가 설치되�
 AI_OFF_TEXT = "실행 안 함"
 QUALITY_OK_TEXT = "경고 없음"
 CAPTURE_OK_TEXT = "폐 잘림 없음"
+_MARKUP_CHARS = frozenset("&<>\"'\\`*_~[]()$#|")     # plain_text가 문자 참조로 바꾸는 HTML·마크다운 문자
 OVERLAY_LEGEND = "윤곽선 색: 파랑 오른쪽 폐 · 초록 왼쪽 폐 · 빨강 심장 (영상의 오른쪽이 환자의 왼쪽)"
 
 #: 영상 칸 표시. 이 표시가 든 칸만 LAYOUT_CSS가 영상 너비로 맞춘다 (표시 자체는 화면에 보이지 않는다).
@@ -114,6 +115,13 @@ _NOT_FULLSCREEN = '[data-testid="stFullScreenFrame"]:not(:has(button[title="Exit
 #: 3. 공통 스타일이 영상 둘레에 여백(8px)을 둬서 틀이 칸보다 넓어진다. 틀을 칸 안에 맞춰 옆 칸과 닿지 않게 한다.
 #: 4. 전체화면에서 영상을 화면 가운데에 둔다 (Streamlit은 왼쪽에 붙여 그린다). 표시가 든 칸의 영상에만 건다.
 #:    영상 높이는 캡션 자리를 남기고 창 높이까지만 쓴다 (Streamlit은 창 높이를 다 써서 캡션이 화면 밖으로 밀린다).
+#:
+#: ⚠ Streamlit 버전을 올릴 때 확인할 것 (requirements는 1.32.0, PR #125 리뷰):
+#: 이 CSS는 1.32가 그리는 이름에 맞춰져 있다 — data-testid "column"·"stHorizontalBlock"·"element-container"·
+#: "stImage"·"stImageCaption"·"stFullScreenFrame", 전체화면 닫기 버튼의 title "Exit fullscreen", 그리고
+#: st.image의 use_column_width. 1.37 이후로 이 이름들이 바뀌어서, 올리면 CSS가 조용히 적용되지 않는다
+#: (영상 칸이 다시 반씩 나뉘고 전체화면 영상이 왼쪽에 붙는다). 테스트는 CSS 문자열만 보므로 통과한다.
+#: 올린 뒤에는 화면을 직접 찍어 확인하고 이름을 새 버전에 맞게 고친다.
 LAYOUT_CSS = (
     "<style>"
     "@media (min-width: 641px) {"
@@ -292,6 +300,22 @@ def metrics_table_markdown(quality: dict) -> str:
     for name, value, criterion, result in table:
         lines.append("| " + " | ".join(html.escape(cell) for cell in (name, f"{value:.1f}", criterion, result)) + " |")
     return "\n".join(lines)
+
+
+def plain_text(text: str) -> str:
+    """사용자가 정한 글자(파일 이름)를 st.markdown에 적어도 글자 그대로 보이게 바꾼다.
+
+    HTML 문자(<, &, 따옴표)와 마크다운 문자(*, _, `, [, $ 등)를 숫자 문자 참조(&#42; 꼴)로 바꾼다.
+    문자 참조는 화면에 그 글자로 보이지만 굵게·기울임·링크·수식 같은 서식으로는 해석되지 않는다.
+    쌍점(:)만은 문자 참조로 바꿔도 Streamlit이 `:smile:` 꼴을 이모지로 바꾸므로 <span>으로 감싸 글자를 끊는다.
+    그래서 `st.markdown(..., unsafe_allow_html=True)`에만 쓴다.
+    """
+    def convert(char: str) -> str:
+        if char == ":":
+            return "<span>&#58;</span>"
+        return f"&#{ord(char)};" if char in _MARKUP_CHARS else char
+
+    return "".join(convert(char) for char in str(text))
 
 
 def count_by_status(rows: list[dict]) -> dict:
@@ -568,7 +592,7 @@ def _render_detail(row: dict) -> None:
             st.image(picture, caption=caption, use_column_width=True)
 
     with info:
-        st.markdown(f'**{html.escape(_row_title(row))}** · 결과 {status_badge(row["status"])}', unsafe_allow_html=True)
+        st.markdown(f'**{plain_text(_row_title(row))}** · 결과 {status_badge(row["status"])}', unsafe_allow_html=True)
         st.caption(f'영상 크기 {row["size"]}px')
 
         st.markdown("**화질 점검**")

@@ -510,11 +510,24 @@ def test_screen_shows_model_load_error_in_result_column(uploads, monkeypatch):
     assert texts(at.markdown).count(bc._IMAGE_COLUMN_MARK) == 1
 
 
-def test_screen_escapes_file_name_in_result_title(uploads, sample_png):
-    uploads[:] = [FakeUpload("<b>x</b>.png", sample_png["normal"])]
+def test_plain_text_turns_html_and_markdown_characters_into_references():
+    assert bc.plain_text("normal-01.png") == "normal-01.png"                     # 보통 이름은 그대로
+    assert bc.plain_text("a_b_*c*.png") == "a&#95;b&#95;&#42;c&#42;.png"         # 기울임·굵게로 읽히지 않게
+    assert bc.plain_text("<b>&\"'") == "&#60;b&#62;&#38;&#34;&#39;"              # HTML로 읽히지 않게
+    assert bc.plain_text("[x](y) `k` $1$ ~~z~~ a|b \\ #") == (
+        "&#91;x&#93;&#40;y&#41; &#96;k&#96; &#36;1&#36; &#126;&#126;z&#126;&#126; a&#124;b &#92; &#35;")
+    assert bc.plain_text(":smile:") == "<span>&#58;</span>smile<span>&#58;</span>"   # 이모지로 바뀌지 않게 글자를 끊는다
+    assert bc.plain_text(12) == "12" and bc.plain_text("") == ""
+
+
+def test_screen_shows_file_name_as_typed_in_result_title(uploads, sample_png):
+    """파일 이름의 HTML·마크다운 문자가 서식으로 읽히지 않는다 (PR #125 리뷰)."""
+    uploads[:] = [FakeUpload("<b>x</b>_a_*b*.png", sample_png["normal"])]
     at = run_screen().button(key="batch_run").click().run()
     assert not at.exception
-    assert any(m.startswith("**1. &lt;b&gt;x&lt;/b&gt;.png** · 결과 ") for m in texts(at.markdown))
+    title = next(m for m in texts(at.markdown) if m.startswith("**1. "))
+    assert title.startswith("**1. &#60;b&#62;x&#60;/b&#62;&#95;a&#95;&#42;b&#42;.png** · 결과 ")
+    assert "<b>" not in title and "_a_" not in title and "*b*" not in title
 
 
 def test_layout_css_only_touches_marked_picture_row():
