@@ -6,6 +6,7 @@
 - AI 모델 추론(`segment._predict`)은 가짜 확률로 바꿔 끼운다. 실제 모델 테스트는 맨 아래 (설치·LIDC가 있을 때만).
 """
 
+import hashlib
 import io
 from pathlib import Path
 
@@ -328,6 +329,70 @@ def test_screen_notes_when_uploaded_files_changed_after_check(uploads):
     uploads.pop()
     at = at.run()
     assert any("올린 파일이 바뀌었습니다" in m for m in texts(at.info))
+
+
+def test_screen_notes_when_same_name_has_different_content(uploads, sample_png):
+    """같은 이름으로 내용이 다른 파일을 올리면 이전 결과라는 안내가 나온다 (PR #94 리뷰)."""
+    at = run_screen().button(key="batch_run").click().run()
+    assert "| 1 | normal.png | 통과 |" in next(m for m in texts(at.markdown) if m.startswith("| 번호 |"))
+
+    uploads[0] = FakeUpload("normal.png", sample_png["blur"])      # 이름은 같고 내용만 다르다
+    at = at.run()
+    assert not at.exception
+    assert any("올린 파일이 바뀌었습니다" in m and "이전에 점검한 결과" in m for m in texts(at.info))
+    assert "| 1 | normal.png | 통과 |" in next(m for m in texts(at.markdown) if m.startswith("| 번호 |"))
+
+    at = at.button(key="batch_run").click().run()                   # 다시 점검하면 새 내용의 결과로 바뀐다
+    assert not any("올린 파일이 바뀌었습니다" in m for m in texts(at.info))
+    assert "| 1 | normal.png | 확인 필요 | 흐림 의심 |" in next(m for m in texts(at.markdown) if m.startswith("| 번호 |"))
+
+
+def test_screen_does_not_note_when_same_content_is_uploaded_again(uploads, sample_png):
+    at = run_screen().button(key="batch_run").click().run()
+    uploads[0] = FakeUpload("normal.png", sample_png["normal"])    # 같은 이름, 같은 내용을 다시 올림
+    at = at.run()
+    assert not any("올린 파일이 바뀌었습니다" in m for m in texts(at.info))
+
+
+def test_upload_signature_tells_same_name_with_different_content(sample_png):
+    first = bc.upload_signature([FakeUpload("a.png", sample_png["normal"]), FakeUpload("b.png", sample_png["blur"])])
+    assert [name for name, _ in first] == ["a.png", "b.png"] and all(len(digest) == 64 for _, digest in first)
+    same = bc.upload_signature([FakeUpload("a.png", sample_png["normal"]), FakeUpload("b.png", sample_png["blur"])])
+    replaced = bc.upload_signature([FakeUpload("a.png", sample_png["dark"]), FakeUpload("b.png", sample_png["blur"])])
+    reordered = bc.upload_signature([FakeUpload("b.png", sample_png["blur"]), FakeUpload("a.png", sample_png["normal"])])
+    assert same == first and replaced != first and reordered != first
+    assert bc.upload_signature([]) == []
+
+
+def test_upload_signature_reads_each_upload_once_with_cache(sample_png):
+    """화면이 다시 그려질 때마다 모든 파일을 다시 읽지 않는다: 같은 업로드(file_id)는 한 번만 읽는다."""
+    class CountingUpload(FakeUpload):
+        def __init__(self, name, data, file_id):
+            super().__init__(name, data)
+            self.file_id, self.reads = file_id, 0
+
+        def getvalue(self):
+            self.reads += 1
+            return super().getvalue()
+
+    old, kept = CountingUpload("a.png", sample_png["normal"], "id-1"), CountingUpload("b.png", sample_png["blur"], "id-2")
+    cache = {}
+    first = bc.upload_signature([old, kept], cache)
+    assert bc.upload_signature([old, kept], cache) == first
+    assert (old.reads, kept.reads) == (1, 1) and set(cache) == {"id-1", "id-2"}
+
+    new = CountingUpload("a.png", sample_png["dark"], "id-3")       # 같은 이름으로 다시 올리면 file_id가 새로 생긴다
+    second = bc.upload_signature([new, kept], cache)
+    assert second != first and second[1] == first[1]
+    assert (new.reads, kept.reads) == (1, 1) and set(cache) == {"id-2", "id-3"}   # 없어진 업로드의 값은 지운다
+
+
+def test_content_digest_reads_real_upload_buffer_without_copy(sample_png):
+    stream = io.BytesIO(sample_png["normal"])                       # Streamlit의 UploadedFile은 BytesIO다
+    assert bc.content_digest(stream) == hashlib.sha256(sample_png["normal"]).hexdigest()
+    assert stream.getvalue() == sample_png["normal"]                # 읽은 뒤에도 그대로 쓸 수 있다
+    stream.write(b"")                                               # 버퍼를 잡은 채로 두지 않는다
+    assert bc.content_digest(FakeUpload("a.png", sample_png["normal"])) == bc.content_digest(stream)
 
 
 def test_screen_checks_only_first_files_over_limit(uploads, monkeypatch):
