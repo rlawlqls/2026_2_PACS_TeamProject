@@ -13,6 +13,7 @@ import html
 import logging
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from src.errors import (
     AppError,
@@ -94,6 +95,27 @@ def sync_navigation() -> str:
     st.session_state[_NAV_SCREEN_KEY] = screen
     st.session_state[_NAV_CASE_KEY] = case_id
     return screen
+
+
+def enable_browser_history() -> None:
+    """Streamlit 1.32가 같은 페이지의 뒤로·앞으로 가기를 놓치지 않도록 URL을 다시 연다.
+
+    ``st.query_params``는 방문 기록을 만들지만 1.32에서는 popstate만으로 Python 앱을
+    재실행하지 않는다. 부모 창에 리스너를 한 번만 붙여 현재 URL로 새로고침하면,
+    다음 실행에서 ``sync_navigation``이 route를 읽어 이전 화면을 복원한다.
+    """
+    components.html(
+        """
+<script>
+const host = window.parent;
+if (!host.__pacsHistoryListener) {
+  host.__pacsHistoryListener = true;
+  host.addEventListener("popstate", () => host.location.reload());
+}
+</script>
+""",
+        height=0,
+    )
 
 # 예외 메시지가 비어 있을 때 보여 줄 기본 한국어 안내
 _DEFAULT_ERROR_MESSAGES = {

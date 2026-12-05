@@ -69,6 +69,7 @@ WORK_TABS = [
 ]
 
 screen = style.sync_navigation()
+style.enable_browser_history()
 if screen == "register" and user.get("role") in ("registrar", "admin"):
     register.render()
 elif screen == "batch" and user.get("role") in batch_check.BATCH_ROLES:  # 계약 v2.9 §6.1·§7
