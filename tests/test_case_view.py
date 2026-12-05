@@ -330,3 +330,37 @@ def test_admin_work_screen_keeps_all_tabs(monkeypatch):
 
     at = _work_screen_as(monkeypatch, DEV_USER)
     assert [t.label for t in at.tabs] == TAB_NAMES
+
+
+# --- 진행 단계 줄 오른쪽 버튼 (화면 배치 정리) -----------------------------------------
+
+def test_back_buttons_sit_in_steps_row(monkeypatch):
+    at = _open_case(monkeypatch)
+    assert at.button(key="case_view_back").label == "← 목록"  # 케이스 화면: 단계 줄 오른쪽
+    at.button(key="case_view_work").click().run()
+    assert {"case_work_back", "case_work_home"} <= {b.key for b in at.button}  # 작업 화면도 같은 줄
+    assert any("pacs-actions-mark" in m.value for m in at.markdown)
+
+
+def test_work_screen_without_case_still_has_back_buttons(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.session_state["nav_screen"] = "work"
+    at.run()
+    assert not at.exception and len(at.tabs) == 0
+    assert {"case_work_back", "case_work_home"} <= {b.key for b in at.button}  # 케이스가 없어도 돌아갈 수 있다
+
+
+def test_case_screen_without_case_still_has_back_button(monkeypatch):
+    """PR #116 리뷰: 케이스를 못 열어도(선택 없음·없는 케이스) 케이스 화면에 [← 목록]이 있다."""
+    monkeypatch.setenv("APP_ENV", "development")
+    for selected in (None, "case_nope"):
+        at = AppTest.from_file(APP_PATH, default_timeout=30)
+        at.session_state["nav_screen"] = "case"
+        if selected:
+            at.session_state["selected_case_id"] = selected
+        at.run()
+        assert not at.exception
+        assert at.button(key="case_view_back").label == "← 목록"
+        at.button(key="case_view_back").click().run()
+        assert any(e.value == "케이스 목록" for e in at.subheader)
