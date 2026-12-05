@@ -293,6 +293,8 @@ python sample_data/download_lidc.py
 | **분할 모델 가중치** `chestx_det` PSPNet (TorchXRayVision이 배포) | AI 촬영 점검 (추가 학습 없이 그대로 사용) | 라이브러리의 이 모델 폴더와 가중치를 공개한 저장소(Deepwise-AILab/ChestX-Det-Dataset)의 `LICENSE`가 모두 Apache-2.0입니다. 가중치에만 따로 붙은 조건은 적혀 있지 않습니다 | 라이브러리 논문과 모델 논문을 인용합니다. 가중치 파일을 저장소에 넣거나 다시 나눠 주지 않습니다 |
 | 모의 흉부 X-ray 7종 | 자동 테스트, 개발 모드 | 팀이 코드로 만든 합성 영상 | 실제 영상이 아니라고 표시합니다 |
 
+배포 화면에는 로그인한 뒤 모든 화면 맨 아래에 LIDC-IDRI와 AI 모델의 출처 한 줄이 표시됩니다 (#126, 문구는 `src/ui/style.py`의 `ATTRIBUTION_TEXT`).
+
 **보고서·발표·배포 화면에 적는 인용**
 
 - LIDC-IDRI 데이터 (필수): Armato III, S. G., McLennan, G., Bidaut, L., McNitt-Gray, M. F., Meyer, C. R., Reeves, A. P., … Clarke, L. P. (2015). *Data From LIDC-IDRI* [Data set]. The Cancer Imaging Archive. https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX
