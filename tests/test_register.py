@@ -114,7 +114,9 @@ def test_register_tab_shows_form_for_admin_in_dev_mode(monkeypatch):
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
     at.button(key="case_list_add").click().run()   # 목록의 [+ 케이스 등록]
     assert not at.exception
-    assert any("실제 환자정보" in w.value for w in at.warning)  # 등록 안내가 보인다
+    assert at.session_state["nav_screen"] == "register"
+    assert any(e.value == "영상 등록" for e in at.subheader)  # 등록 화면이 보인다
+    assert not any("실제 환자정보" in w.value for w in at.warning)  # 환자정보 경고 문구는 뺐다
 
 
 # --- 오류 ---------------------------------------------------------------------
@@ -162,7 +164,7 @@ def test_reviewer_sees_no_register_form(monkeypatch):
     at.run()
     assert not at.exception
     assert not any(b.key == "case_list_add" for b in at.button)          # 등록 버튼이 없고
-    assert not any("실제 환자정보" in w.value for w in at.warning)        # 등록 폼 대신 목록이 보인다
+    assert not any(e.value == "영상 등록" for e in at.subheader)          # 등록 화면 대신 목록이 보인다
     assert any(e.value == "케이스 목록" for e in at.subheader)
 
 
