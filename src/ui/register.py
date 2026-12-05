@@ -28,6 +28,9 @@ EXAM_LABELS = {"X-ray": "X-ray", "CT": "CT", "MRI": "MRI", "Other": "기타"}
 # 등록 담당자는 자동 점검 탭을 열 수 없으므로(계약 v2.7 §6.1) 다시 점검할 사람을 알려 준다 (PR #81 리뷰)
 RECHECK_HINT = "관리자나 검토자가 작업 화면의 자동 점검 탭에서 다시 점검하고 저장할 수 있습니다."
 AI_NOT_INSTALLED = "AI 모델 라이브러리가 설치되어 있지 않아 AI 촬영 점검은 건너뛰었습니다. 화질 점검 결과는 저장했습니다."
+#: AI 촬영 점검 모델은 정면 흉부 X-ray 전용이다 (§4 C). 다른 검사는 실행하지 않는다 (20초 기다린 뒤 '점검 불가'가 되지 않게).
+AI_EXAM_TYPES = ("X-ray",)
+AI_NOT_XRAY = "AI 촬영 점검은 흉부 X-ray만 대상이라 이 검사는 건너뛰었습니다."
 
 
 def _read_dicom_tags(data: bytes) -> tuple[dict, str | None]:
@@ -54,11 +57,12 @@ def _register_and_check(metadata: dict, data: bytes) -> dict:
     """
     case_id, image_id = save_case(metadata, data)
     outcome = {"case_id": case_id, "image_id": image_id, "quality": None, "quality_error": None,
-               "ai": None, "ai_error": None}
+               "ai": None, "ai_error": None, "ai_skipped": None}
     try:
         gray = load_image(image_id)
-    except AppError as err:
-        outcome["quality_error"] = f"자동 화질 점검을 완료하지 못했습니다: {err}"
+    except Exception as err:  # 예상 못 한 오류도 잡는다: 등록은 이미 끝났으므로 화면이 깨지면 안 된다 (PR #105 리뷰)
+        detail = f": {err}" if isinstance(err, AppError) else " (예상하지 못한 오류)"
+        outcome["quality_error"] = f"자동 화질 점검을 완료하지 못했습니다{detail}"
         outcome["ai_error"] = "영상을 읽지 못해 AI 촬영 점검을 하지 못했습니다."
         return outcome
     try:
@@ -69,7 +73,10 @@ def _register_and_check(metadata: dict, data: bytes) -> dict:
         outcome["quality_error"] = f"자동 화질 점검을 완료하지 못했습니다: {err}"
     except Exception:
         outcome["quality_error"] = "자동 화질 점검 중 예상하지 못한 오류가 발생했습니다."
-    _run_ai_check(image_id, gray, outcome)
+    if metadata.get("exam_type") in AI_EXAM_TYPES:
+        _run_ai_check(image_id, gray, outcome)
+    else:
+        outcome["ai_skipped"] = AI_NOT_XRAY
     return outcome
 
 
@@ -110,6 +117,9 @@ def _show_quality(outcome: dict) -> None:
 
 def _show_ai(outcome: dict) -> None:
     """AI 촬영 점검 결과 (폐 잘림 없음 / 확인 필요 / AI 점검 불가). 교육용 참고이며 진단이 아니다."""
+    if outcome.get("ai_skipped"):
+        st.caption(outcome["ai_skipped"])
+        return
     if outcome.get("ai_error"):
         st.info(f'{outcome["ai_error"]} 등록은 완료되었습니다. {RECHECK_HINT}')
         return
