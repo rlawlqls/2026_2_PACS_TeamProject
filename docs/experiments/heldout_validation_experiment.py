@@ -6,6 +6,7 @@
 
 실행 (저장소 루트에서)::
 
+    python docs/experiments/heldout_validation_experiment.py --download      # 자료 받기 (약 1.5GB, 한 번만)
     python docs/experiments/heldout_validation_experiment.py
     python docs/experiments/heldout_validation_experiment.py --skip-clipping   # 폐 자르기(약 30분) 생략
 
@@ -55,8 +56,13 @@ qexp = _load("quality_thresholds_experiment")
 aexp = _load("ai_capture_check_experiment")
 
 CONFIG = {
+    "dev_dir": "dicom_data",                      # 기준값을 정할 때 쓴 10명 (검증용에서 뺀다)
     "heldout_dir": "data/heldout/dicom",
+    "heldout_patients": 50,
     "montgomery_dir": "data/external/montgomery",
+    "montgomery_url": "https://data.lhncbc.nlm.nih.gov/public/Tuberculosis-Chest-X-ray-Datasets/"
+                      "Montgomery-County-CXR-Set/MontgomerySet/",
+    "heart_masks_url": "https://physionet.org/content/heart-lung-segmentations-data/get-zip/1.0.0/",
     "out_dir": "data/experiments/heldout_validation",
     "seed": 0,
     # 검증용 114장의 종류. 눈으로 분류했고(축소 그림판), DICOM 태그(PatientOrientation, ImageType)와
@@ -100,6 +106,64 @@ CONFIG = {
 
 FRONTAL_KINDS = ("frontal", "soft")   # 정면 계열: 폐·심장을 찾아야 하는 영상
 OTHER_KINDS = ("lateral", "bone")     # 그 밖: 'AI 점검 불가'로 넘어가야 하는 영상
+
+
+# ---------------------------------------------------------------------------
+# 자료 내려받기 (--download)
+# ---------------------------------------------------------------------------
+def pick_heldout_series(series_list: list[dict], dev_patients: set[str], count: int) -> list[dict]:
+    """검증용 환자를 고른다: 목록 순서대로, 개발용 환자와 이미 고른 환자를 빼고 앞에서부터 count명.
+
+    결과를 보고 고르지 않도록 규칙을 고정했다. 환자 한 명에 시리즈가 여러 개면 첫 시리즈만 쓴다.
+    """
+    picked, seen = [], set(dev_patients)
+    for series in series_list:
+        patient = series["PatientID"]
+        if patient in seen:
+            continue
+        seen.add(patient)
+        picked.append(series)
+        if len(picked) == count:
+            break
+    return picked
+
+
+def download_data() -> None:
+    """검증용 LIDC와 Montgomery(영상·폐 마스크·심장 마스크)를 받는다. 이미 받은 것은 건너뛴다."""
+    import io
+    import re
+    import zipfile
+
+    import requests
+
+    from sample_data import download_lidc
+
+    heldout_dir = ROOT / CONFIG["heldout_dir"]
+    heldout_dir.mkdir(parents=True, exist_ok=True)
+    dev = {path.name for path in (ROOT / CONFIG["dev_dir"]).iterdir() if path.is_dir()}
+    for series in pick_heldout_series(download_lidc.fetch_series_list(), dev, CONFIG["heldout_patients"]):
+        dest = heldout_dir / series["PatientID"]
+        if not dest.exists():
+            print("LIDC", series["PatientID"], flush=True)
+            download_lidc.download_series(series, dest)
+            time.sleep(download_lidc.SLEEP_SECONDS)
+
+    base, out = CONFIG["montgomery_url"], ROOT / CONFIG["montgomery_dir"]
+    for sub in ("CXR_png/", "ManualMask/leftMask/", "ManualMask/rightMask/"):
+        (out / sub).mkdir(parents=True, exist_ok=True)
+        names = sorted(set(re.findall(r"(MCUCXR_\d+_\d\.png)", requests.get(base + sub + "index.html", timeout=60).text)))
+        print("Montgomery", sub, len(names), flush=True)
+        for name in names:
+            dest = out / sub / name
+            if not dest.exists():
+                response = requests.get(base + sub + name, timeout=300)
+                response.raise_for_status()
+                dest.write_bytes(response.content)
+    hearts = out / "heart_physionet"
+    if not hearts.exists():
+        response = requests.get(CONFIG["heart_masks_url"], timeout=300)
+        response.raise_for_status()
+        zipfile.ZipFile(io.BytesIO(response.content)).extractall(hearts)
 
 
 # ---------------------------------------------------------------------------
@@ -417,7 +481,11 @@ def main(argv: list[str] | None = None) -> Path:
     parser.add_argument("--skip-clipping", action="store_true", help="폐 자르기 실험(추론 약 1,300회)을 건너뛴다")
     parser.add_argument("--skip-ai", action="store_true", help="AI 모델이 필요한 실험(H2, H3)을 건너뛴다")
     parser.add_argument("--limit", type=int, default=None, help="자료마다 앞에서부터 이 수만큼만 (동작 확인용)")
+    parser.add_argument("--download", action="store_true", help="검증용 LIDC와 Montgomery 자료를 받고 끝낸다")
     args = parser.parse_args(argv)
+    if args.download:
+        download_data()
+        return ROOT / CONFIG["heldout_dir"]
 
     result = run(args.skip_clipping, args.skip_ai, args.limit)
     out_dir = ROOT / CONFIG["out_dir"]
