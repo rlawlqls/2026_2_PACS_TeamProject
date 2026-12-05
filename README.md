@@ -23,6 +23,7 @@
 10. [기능별 사용법 (담당자별)](#10-기능별-사용법-담당자별)
 11. [알려진 한계](#11-알려진-한계)
 12. [팀](#12-팀)
+13. [데이터·AI 모델 출처와 이용 조건](#13-데이터ai-모델-출처와-이용-조건)
 
 ---
 
@@ -277,3 +278,33 @@ python sample_data/download_lidc.py
 | B | 김지빈 | CLAHE, ROI, 영상 뷰어 |
 | C | 박철우 | Gaussian, 자동 화질 점검, DICOM 읽기, AI 촬영 점검, 일괄 점검 |
 | D | 이지우 | Median, 업무 상태·검토·이력·리포트 |
+
+---
+
+## 13. 데이터·AI 모델 출처와 이용 조건
+
+영상 파일과 모델 가중치는 저장소에 넣지 않습니다 (8절의 명령으로 각자 받고, 가중치는 AI를 처음 실행할 때 내려받습니다). 이 서비스가 쓰는 외부 자료와 밝혀야 하는 내용은 아래와 같습니다. 확인일은 2026-12-05입니다.
+
+| 자료 | 어디에 쓰나 | 이용 조건 | 지켜야 하는 것 |
+|---|---|---|---|
+| **LIDC-IDRI** 흉부 X-ray DICOM (The Cancer Imaging Archive) | 시연 케이스, 기준값 실험, 검증 실험 | CC BY 3.0 | 데이터 인용(DOI 포함)을 반드시 적습니다. 영상을 보여 주거나 나눠 줄 때는 출처와 라이선스를 함께 밝히고, 바꾼 영상(표시용 변환, 필터, 윤곽선)은 바꿨다고 적습니다. 환자를 식별하려는 시도를 하지 않습니다 |
+| **Montgomery County CXR Set** (미국 National Library of Medicine) | AI 분할 정확도 측정 실험에만 씁니다. 서비스와 시연에는 쓰지 않습니다 | 데이터 ReadMe의 조건 | **연구 그룹 밖으로 데이터를 공유하지 않습니다.** 영상과 마스크를 저장소, 배포 서버, 보고서 첨부, 채팅 어디에도 올리지 않습니다. 논문 2편을 인용합니다 |
+| Montgomery 심장 마스크 (PhysioNet) | 같은 실험 | Open Data Commons Attribution License v1.0 | 데이터 인용을 적습니다 |
+| **분할 모델 가중치** `chestx_det` PSPNet (TorchXRayVision이 배포) | AI 촬영 점검 (추가 학습 없이 그대로 사용) | 라이브러리의 이 모델 폴더와 가중치를 공개한 저장소(Deepwise-AILab/ChestX-Det-Dataset)의 `LICENSE`가 모두 Apache-2.0입니다. 가중치에만 따로 붙은 조건은 적혀 있지 않습니다 | 라이브러리 논문과 모델 논문을 인용합니다. 가중치 파일을 저장소에 넣거나 다시 나눠 주지 않습니다 |
+| 모의 흉부 X-ray 7종 | 자동 테스트, 개발 모드 | 팀이 코드로 만든 합성 영상 | 실제 영상이 아니라고 표시합니다 |
+
+배포 화면에는 로그인한 뒤 모든 화면 맨 아래에 LIDC-IDRI와 AI 모델의 출처 한 줄이 표시됩니다 (#126, 문구는 `src/ui/style.py`의 `ATTRIBUTION_TEXT`).
+
+**보고서·발표·배포 화면에 적는 인용**
+
+- LIDC-IDRI 데이터 (필수): Armato III, S. G., McLennan, G., Bidaut, L., McNitt-Gray, M. F., Meyer, C. R., Reeves, A. P., … Clarke, L. P. (2015). *Data From LIDC-IDRI* [Data set]. The Cancer Imaging Archive. https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX
+- LIDC-IDRI 논문 (권장): Armato III, S. G., McLennan, G., Bidaut, L., McNitt-Gray, M. F., Meyer, C. R., Reeves, A. P., et al. (2011). The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI): A completed reference database of lung nodules on CT scans. *Medical Physics*, 38, 915–931. https://doi.org/10.1118/1.3528204
+- TCIA: Clark, K., Vendt, B., Smith, K., Freymann, J., Kirby, J., Koppel, P., … Prior, F. (2013). The Cancer Imaging Archive (TCIA): Maintaining and Operating a Public Information Repository. *Journal of Digital Imaging*, 26(6), 1045–1057. https://doi.org/10.1007/s10278-013-9622-7
+- LIDC-IDRI 감사 문구 (보고서에 넣도록 TCIA가 요청): "The authors acknowledge the National Cancer Institute and the Foundation for the National Institutes of Health, and their critical role in the creation of the free publicly available LIDC/IDRI Database used in this study."
+- AI 라이브러리: Cohen, J. P., Viviano, J. D., Bertin, P., et al. (2022). TorchXRayVision: A library of chest X-ray datasets and models. *Medical Imaging with Deep Learning (MIDL)*. https://arxiv.org/abs/2111.00595
+- AI 모델과 학습 데이터(ChestX-Det): Lian, J., Liu, J., Zhang, S., et al. (2021). A Structure-Aware Relation Network for Thoracic Diseases Detection and Segmentation. *IEEE Transactions on Medical Imaging*. https://arxiv.org/abs/2104.10326
+- Montgomery 논문 2편과 심장 마스크 인용은 [sample_data/README.md](sample_data/README.md) 3절에 있습니다.
+
+데이터 인용의 저자 목록은 줄여 적었습니다. 보고서에는 [LIDC-IDRI 컬렉션 페이지](https://www.cancerimagingarchive.net/collection/lidc-idri/)의 전체 인용을 옮겨 적습니다. 모델의 학습 영상은 NIH ChestX-ray14에서 온 것이며, 이 서비스는 그 영상을 쓰지 않습니다.
+
+**라이브러리**: Streamlit, PyTorch, TorchXRayVision, OpenCV, NumPy, pydicom, Pillow, firebase-admin 등은 `requirements.txt`로 설치하며 저장소에 복사해 넣지 않습니다. 패키지에 적힌 라이선스는 Apache-2.0, BSD, MIT, HPND 계열입니다.

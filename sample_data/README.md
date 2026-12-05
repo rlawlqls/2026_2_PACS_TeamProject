@@ -69,7 +69,21 @@ python sample_data/download_lidc.py        # dicom_data/ 에 10케이스 저장
 
 > Clark, K., Vendt, B., Smith, K., Freymann, J., Kirby, J., Koppel, P., … Prior, F. (2013).
 > The Cancer Imaging Archive (TCIA): Maintaining and Operating a Public Information Repository.
-> *Journal of Digital Imaging*, 26(6), 1045–1057.
+> *Journal of Digital Imaging*, 26(6), 1045–1057. https://doi.org/10.1007/s10278-013-9622-7
+
+> Armato III, S. G., McLennan, G., Bidaut, L., McNitt-Gray, M. F., Meyer, C. R., Reeves, A. P., et al. (2011).
+> The Lung Image Database Consortium (LIDC) and Image Database Resource Initiative (IDRI): A completed reference
+> database of lung nodules on CT scans. *Medical Physics*, 38, 915–931. https://doi.org/10.1118/1.3528204
+
+컬렉션 페이지의 조건 (확인일 2026-12-05): 첫 번째 데이터 인용은 **DOI와 함께 반드시** 적는다. *Medical Physics* 논문은 함께 인용하도록 권장한다.
+데이터 인용의 저자 목록은 위에서 줄여 적었으므로, 보고서에는 컬렉션 페이지의 전체 인용을 옮겨 적는다.
+보고서에는 아래 감사 문구도 넣는다 (페이지가 "publications"에 넣도록 요청).
+
+> The authors acknowledge the National Cancer Institute and the Foundation for the National Institutes of Health,
+> and their critical role in the creation of the free publicly available LIDC/IDRI Database used in this study.
+
+CC BY 3.0은 영상을 보여 주거나 나눠 줄 때 출처와 라이선스를 밝히고, 바꾼 영상(표시용 변환, 필터, 윤곽선)은 바꿨다고 적도록 요구한다.
+TCIA 이용 정책에 따라 환자를 식별하거나 연락하려는 시도는 하지 않는다.
 
 ### 이 데이터를 다룰 때 알아야 할 것
 
@@ -126,6 +140,28 @@ Montgomery 영상과 마스크는 저장소, 보고서 첨부, 채팅 어디에�
 > Duvieusart, B., Krones, F., Parsons, G., Tarassenko, L., Papiez, B. W., Mahdi, A. (2023).
 > *Heart and lung segmentations for MIMIC-CXR/MIMIC-CXR-JPG and Montgomery County TB databases* (version 1.0.0).
 > PhysioNet. https://doi.org/10.13026/0k35-mb65
+
+---
+
+## 4. AI 분할 모델 — TorchXRayVision `chestx_det` PSPNet
+
+AI 촬영 점검(`src/ai/segment.py`)이 쓰는 공개 사전학습 모델이다. 추가 학습 없이 그대로 쓴다.
+가중치 파일(273MB)은 커밋하지 않고, 처음 실행할 때 라이브러리가 `~/.torchxrayvision/`에 내려받는다.
+
+| 항목 | 내용 |
+|---|---|
+| 라이브러리 | TorchXRayVision 1.5.7. 본체는 Apache-2.0이고, 저장소 `LICENSE`는 기본 제공 모델(`baseline_models`)을 "모델마다 확인"하라고 적는다 |
+| 이 모델의 이용 조건 | 라이브러리의 모델 폴더(`baseline_models/chestx_det/LICENSE.txt`)와 가중치를 공개한 저장소(https://github.com/Deepwise-AILab/ChestX-Det-Dataset)의 `LICENSE`가 모두 **Apache-2.0**이다. 가중치에만 따로 붙은 조건은 적혀 있지 않다 |
+| 학습 데이터 (모델 제공자) | ChestX-Det. 영상은 NIH ChestX-ray14에서 온 것이다. 우리는 이 영상을 쓰지 않는다 |
+| 확인일 | 2026-12-05 |
+
+### 인용
+
+> Cohen, J. P., Viviano, J. D., Bertin, P., et al. (2022). TorchXRayVision: A library of chest X-ray datasets and models.
+> *Medical Imaging with Deep Learning (MIDL)*. https://arxiv.org/abs/2111.00595
+
+> Lian, J., Liu, J., Zhang, S., et al. (2021). A Structure-Aware Relation Network for Thoracic Diseases Detection and
+> Segmentation. *IEEE Transactions on Medical Imaging*. https://arxiv.org/abs/2104.10326 (권·쪽은 확인 필요)
 
 ---
 
