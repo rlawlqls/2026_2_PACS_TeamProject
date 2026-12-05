@@ -211,8 +211,10 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 }}
 /* 헤더 옆 비밀번호 변경·로그아웃: 헤더 블록과 같은 흰 바탕·테두리·높이 */
 [data-testid="stHorizontalBlock"]:has(.pacs-app-header) .pacs-header {{ margin-bottom: 0; min-height: 60px; box-sizing: border-box; }}
+/* 헤더 블록의 마크다운 칸에 붙는 아래 여백(-16px)을 없애 칸 높이가 60px이 되게 한다 → 버튼(60px)과 위·아래 선이 맞는다 */
+[data-testid="stHorizontalBlock"]:has(.pacs-app-header) [data-testid="stMarkdownContainer"] {{ margin-bottom: 0 !important; }}
 [data-testid="stHorizontalBlock"]:has(.pacs-app-header) > [data-testid="column"]:not(:first-child) button {{
-  height: 60px; margin-top: 8px;   /* 헤더 블록(마크다운 칸 위 여백 8px)과 위·아래 선을 맞춘다 */
+  height: 60px;
   background: #FFFFFF; border: 1px solid var(--pacs-border); border-radius: 12px;
   color: var(--pacs-text); font-weight: 600;
 }}
@@ -233,22 +235,23 @@ html, body, .stApp, .stApp *:not(code):not(pre):not(svg):not(path) {{
 /* 케이스 화면: 두 카드가 화면 아래까지 내려오고(아래 여백 = 양옆 여백 2rem), 안의 영상·글자도 그만큼 크게 */
 /* 주의: 카드 안에만 적용한다 — 표시를 '바로 그 카드의 칸'에서 찾는다 (바깥 화면 전체에 걸리지 않게) */
 .block-container:has(.pacs-case-page) {{
-  min-height: 100vh; box-sizing: border-box; padding-bottom: 2rem; display: flex; flex-direction: column;
-  & > [data-testid="stVerticalBlockBorderWrapper"],
-  & > [data-testid="stVerticalBlockBorderWrapper"] > div {{ flex: 1 1 auto; display: flex; flex-direction: column; }}
-  & > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {{ flex: 1 1 auto; }}
-  & [data-testid="stHorizontalBlock"]:has(.pacs-case-info) {{ flex: 1 1 auto; }}
+  padding-bottom: 2rem;
+  /* 바깥 칸들의 배치 방식은 그대로 두고(바꾸면 맨 위 여백이 달라짐), 원래 세로 칸(flex)인 본문 블록에만 최소 높이를 준다 */
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {{ min-height: calc(100vh - 4rem); }}
+  /* Streamlit의 가로 줄은 기본이 flex: 1 1 auto라 남는 높이를 헤더·단계 줄까지 나눠 가진다 → 두 카드 줄만 늘린다 */
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] {{ flex: 0 0 auto; }}
+  & > [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"]:has(.pacs-case-info) {{ flex: 1 1 auto; }}
 }}
 .pacs-card-title {{ font-size: 1.2rem; font-weight: 700; margin-bottom: 4px; }}
 /* 영상은 칸 폭과 화면 높이 중 작은 쪽에 맞춘다 (카드 밖으로 넘치지 않게) */
 /* 검은 틀(stImage, 안쪽 여백 8px)의 폭을 정하고 영상은 그 틀을 채운다 → 틀과 영상 크기가 같다 */
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] {{
-  flex: 0 0 auto !important; box-sizing: border-box; width: min(100%, calc(100vh - 430px)) !important; min-width: 200px;   /* 430 = 헤더·제목·단계 줄·카드 여백 (#118 반영 후 측정) */
+  flex: 0 0 auto !important; box-sizing: border-box; width: min(100%, calc(100vh - 396px)) !important; min-width: 200px;   /* 396 = 헤더·제목·단계 줄·카드 여백 (#118 반영 후 측정) */
 }}
 /* 카드 위에 안내 줄(재검토 요청 경고, 배정·검토 시작 결과)이 있으면 그 높이(약 70px)만큼 영상을 줄인다 */
 .block-container:has(.pacs-case-page):has(> [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] > .element-container [data-testid="stAlert"])
   [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] {{
-  width: min(100%, calc(100vh - 500px)) !important;
+  width: min(100%, calc(100vh - 466px)) !important;
 }}
 [data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-case-info) [data-testid="stImage"] img {{
   width: 100% !important; height: auto;
