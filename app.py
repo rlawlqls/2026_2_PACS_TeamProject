@@ -7,8 +7,8 @@
 import streamlit as st
 
 from src.config import DEV_USER, is_dev_mode
-from src.ui import (admin_users, case_list, case_view, case_work, login, quality_panel, register, style, viewer,
-                    workflow_panel)
+from src.ui import (admin_users, batch_check, case_list, case_view, case_work, login, quality_panel, register, style,
+                    viewer, workflow_panel)
 
 st.set_page_config(page_title="영상 품질 자동 점검", page_icon="🩻", layout="wide")
 style.apply_global_style()
@@ -57,7 +57,8 @@ if user.get("must_change_password") and not dev_mode:
 # 작업 화면 = 그 케이스의 영상 뷰어·ROI(B) · 자동 점검(C) · 검토·이력(D) 탭
 # [+ 케이스 등록] → 등록 화면 → [이 케이스 열기] → 케이스 화면
 # [사용자 관리] (관리자만) → 사용자 관리 화면 (가입 승인·역할·비활성화)
-# 화면 상태는 session_state["nav_screen"] ("list" | "case" | "work" | "register" | "users" | "password")에 둔다.
+# [영상 일괄 점검] (접수 담당·관리자) → 일괄 점검 화면 (C, 여러 장 → 화질·AI 촬영 점검, 저장하지 않음)
+# 화면 상태는 session_state["nav_screen"] ("list" | "case" | "work" | "register" | "batch" | "users" | "password")에 둔다.
 # 헤더 [비밀번호 변경] → 비밀번호 변경 화면 (임시 비밀번호로 처음 로그인하면 이 화면만 보인다)
 
 WORK_TABS = [
@@ -69,6 +70,8 @@ WORK_TABS = [
 screen = st.session_state.get("nav_screen", "list")
 if screen == "register" and user.get("role") in ("registrar", "admin"):
     register.render()
+elif screen == "batch" and user.get("role") in batch_check.BATCH_ROLES:  # 계약 v2.9 §6.1·§7
+    batch_check.render()
 elif screen == "users" and user.get("role") == "admin":
     admin_users.render()
 elif screen == "password" and not dev_mode:
