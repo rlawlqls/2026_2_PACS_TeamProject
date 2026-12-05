@@ -391,7 +391,7 @@ def _render_ai(image_id: str) -> None:
         try:
             with st.spinner("AI 모델이 영상을 분석하는 중입니다. 처음 실행할 때는 모델을 불러오느라 더 걸립니다."):
                 cache = {"key": key, **run_ai_check(cases.load_image(image_id))}
-        except AppError as err:
+        except Exception as err:   # 추론 중 메모리 부족 같은 예상 못 한 오류도 traceback 대신 안내 문구로 보여 준다
             style.show_app_error(err)
             return
         st.session_state["quality_ai_cache"] = cache
