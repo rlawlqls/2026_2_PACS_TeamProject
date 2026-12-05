@@ -119,7 +119,8 @@ def _do_transition(case_id: str, action: str, actor_uid: str, done_message: str)
 
 
 def _actions_panel(case: dict, role: str | None, uid: str) -> None:
-    st.markdown("**할 수 있는 작업**")
+    st.markdown('<span class="pacs-case-actions"></span><div class="pacs-card-title">할 수 있는 작업</div>',
+                unsafe_allow_html=True)
     actions = _actions_for(role, uid, case)
     if "assign" in actions:
         reviewers = auth.list_reviewers()
@@ -154,20 +155,24 @@ def render() -> None:
     """케이스 화면: 제목·진행 단계·영상과 정보·할 수 있는 작업."""
     user = st.session_state.get("auth_user", {})
     role, uid = user.get("role"), user.get("uid", "")
-    st.button("← 목록", key="case_view_back", on_click=_back)
 
     flash = st.session_state.pop("case_view_flash", None)  # 배정·검토 시작 직후 결과 안내
     if flash:
         (st.success if flash[0] == "success" else st.error)(flash[1])
 
     case_id = st.session_state.get("selected_case_id")
-    if not case_id:
-        st.info("케이스 목록에서 케이스를 열어 주세요.")
-        return
-    try:
-        case = load_case(case_id, actor_uid=uid)  # 조회 범위(§6.1)를 다시 확인한다
-    except AppError as err:
-        style.show_app_error(err)
+    case, error = None, None
+    if case_id:
+        try:
+            case = load_case(case_id, actor_uid=uid)  # 조회 범위(§6.1)를 다시 확인한다
+        except AppError as err:
+            error = err
+    if case is None:  # 케이스를 못 열면 [← 목록]만 맨 위에 둔다
+        st.button("← 목록", key="case_view_back", on_click=_back)
+        if error is not None:
+            style.show_app_error(error)
+        else:
+            st.info("케이스 목록에서 케이스를 열어 주세요.")
         return
 
     names = auth.display_names([case.get("assigned_reviewer_uid"), case.get("registered_by")])
@@ -180,29 +185,34 @@ def render() -> None:
         f'{html.escape(names.get(reviewer, "")) if reviewer else "배정 전"}</span></div>',
         unsafe_allow_html=True,
     )
-    st.markdown(steps_html(case["status"]), unsafe_allow_html=True)
+    # 진행 단계 줄 오른쪽에 [← 목록] (중요한 내용이 아래로 밀리지 않게, 헤더 버튼과 같은 폭)
+    steps_col, (back_col,) = style.action_row(1)
+    steps_col.markdown('<span class="pacs-case-page"></span>' + steps_html(case["status"]), unsafe_allow_html=True)
+    back_col.button("← 목록", key="case_view_back", on_click=_back, use_container_width=True)
     if case["status"] == "needs_review":
         st.warning("재검토가 요청된 케이스예요. 담당 검토자나 관리자가 검토를 재개해요.")
 
     info, work = st.columns([3, 2])
     with info, style.card():
-        st.markdown("**등록된 영상과 정보**")
+        st.markdown('<span class="pacs-case-info"></span><div class="pacs-card-title">등록된 영상과 정보</div>',
+                    unsafe_allow_html=True)
         pic, meta = st.columns([3, 2])
         with pic:
             if case.get("image_id"):
-                try:
-                    st.image(load_image(case["image_id"]), caption="등록된 영상 (표시용)", width=280)
+                try:  # 크기는 화면 높이에 맞춰 CSS가 정한다 (style.py "케이스 화면")
+                    st.image(load_image(case["image_id"]), caption="등록된 영상 (표시용)", use_column_width=True)
                 except AppError as err:
                     style.show_app_error(err)
         with meta:
             created = case.get("created_at")
             when = created.strftime("%Y-%m-%d") if hasattr(created, "strftime") else "-"
             st.markdown(
+                '<div class="pacs-case-meta">'
                 f'검사 구분<br><b>{html.escape(str(case.get("exam_type", "")))}</b><br><br>'
                 f'검사 설명<br><b>{html.escape(str(case.get("description", "")))}</b><br><br>'
                 f'등록일<br><b>{when}</b><br><br>'
                 f'등록자<br><b>{html.escape(names.get(case.get("registered_by"), "-"))}</b><br><br>'
-                f'자동 점검<br>{style.quality_badge(case.get("latest_quality_status"))}',
+                f'자동 점검<br>{style.quality_badge(case.get("latest_quality_status"))}</div>',
                 unsafe_allow_html=True,
             )
     with work, style.card():

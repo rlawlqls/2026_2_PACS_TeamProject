@@ -133,15 +133,18 @@ def _pick_group(group: str) -> None:
 
 def render() -> None:
     user = st.session_state.get("auth_user", {})
-    title_col, users_col, batch_col, add_col = st.columns([3.6, 1, 1.1, 1])
+    # 오른쪽 버튼은 헤더의 비밀번호 변경·로그아웃과 같은 폭 (style.action_row). 보이는 버튼만 칸을 만든다.
+    buttons = []
+    if user.get("role") == "admin" and not is_dev_mode():  # 개발 모드에는 실제 계정이 없다 (PR #85 리뷰)
+        buttons.append(("사용자 관리", "case_list_users", _go_users, "secondary"))
+    if user.get("role") in REGISTER_ROLES:  # 일괄 점검도 접수 담당·관리자 (계약 v2.9 §6.1)
+        buttons.append(("영상 일괄 점검", "case_list_batch", _go_batch, "secondary"))
+        buttons.append((r"\+ 케이스 등록", "case_list_add", _go_register, "primary"))
+    title_col, button_cols = style.action_row(len(buttons))
     with title_col:
         style.page_header("케이스 목록", "케이스를 열어 배정·검토·영상 처리를 진행합니다.")
-    if user.get("role") == "admin" and not is_dev_mode():  # 개발 모드에는 실제 계정이 없다 (PR #85 리뷰)
-        users_col.button("사용자 관리", key="case_list_users", use_container_width=True, on_click=_go_users)
-    if user.get("role") in REGISTER_ROLES:  # 일괄 점검도 접수 담당·관리자 (계약 v2.9 §6.1)
-        batch_col.button("영상 일괄 점검", key="case_list_batch", use_container_width=True, on_click=_go_batch)
-        add_col.button(r"\+ 케이스 등록", type="primary", key="case_list_add", use_container_width=True,
-                       on_click=_go_register)
+    for col, (label, key, go, kind) in zip(button_cols, buttons):
+        col.button(label, type=kind, key=key, use_container_width=True, on_click=go)
 
     try:
         # 로그인한 사용자의 uid로 조회 범위를 검사한다 (§6.1). app.py가 로그인 후에만 이 화면을 그린다.
