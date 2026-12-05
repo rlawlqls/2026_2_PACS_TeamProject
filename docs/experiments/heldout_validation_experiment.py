@@ -65,8 +65,8 @@ CONFIG = {
     "heart_masks_url": "https://physionet.org/content/heart-lung-segmentations-data/get-zip/1.0.0/",
     "out_dir": "data/experiments/heldout_validation",
     "seed": 0,
-    # 검증용 114장의 종류. 눈으로 분류했고(축소 그림판), DICOM 태그(PatientOrientation, ImageType)와
-    # 대조해 113장이 일치했다. 여기 없는 영상은 정면(frontal)이다. 개발용 실험과 같이
+    # 검증용 114장의 종류. 축소 그림판을 보고 분류했고 DICOM 태그(PatientOrientation, ImageType)와
+    # 대조해 113장이 일치했다. 작성자가 종류별 그림판으로 114장을 다시 확인했다 (2026-12-05). 여기 없는 영상은 정면(frontal)이다. 개발용 실험과 같이
     # 정면 + 연부조직 강조(soft)를 "정면 계열", 측면 + 뼈 강조(bone)를 "그 밖"으로 본다.
     "labels": {
         "lateral": [
