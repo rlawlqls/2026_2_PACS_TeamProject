@@ -36,6 +36,9 @@ def dev(monkeypatch):
     monkeypatch.setattr(cases, "_DEV_REGISTERED_CASES", [])
     monkeypatch.setattr(cases, "_DEV_REGISTERED_IMAGES", {})
     monkeypatch.setattr(cases, "_DEV_QUALITY", {})
+    monkeypatch.setattr(cases, "_DEV_AI", {})
+    # 실제 AI 모델은 느리고 설치 여부가 사람마다 달라, 기본은 '설치 안 됨'으로 두고 필요한 테스트만 가짜 모델을 쓴다
+    monkeypatch.setattr(register.segment, "is_available", lambda: False)
 
 
 def _dicom(**tags) -> bytes:
@@ -174,3 +177,57 @@ def test_same_file_twice_is_refused_with_message(dev, samples, monkeypatch):
     assert len(cases._DEV_REGISTERED_CASES) == 1  # 두 번째 케이스는 만들어지지 않는다
     register._register_and_check(_meta(), _png(samples["dark"]))  # 다른 파일은 등록된다
     assert len(cases._DEV_REGISTERED_CASES) == 2
+
+
+# --- 등록 때 AI 촬영 점검 자동 실행 (계약 v2.10, #103) ------------------------------
+# 실제 모델은 C의 test_ai_segment.py가 확인한다. 여기서는 등록 흐름과 저장만 가짜 모델로 확인한다.
+
+FAKE_MODEL = {"model_name": "chestx-det-pspnet", "segment_version": "1.0.0"}
+
+
+@pytest.fixture
+def fake_ai(monkeypatch):
+    calls = []
+
+    def fake_segment(gray):
+        calls.append(gray.shape)
+        return {"masks": {}, "area_fraction": {}, "confidence": "ok", "confidence_reasons": [], "model": FAKE_MODEL}
+
+    monkeypatch.setattr(register.segment, "is_available", lambda: True)
+    monkeypatch.setattr(register.segment, "segment_chest", fake_segment)
+    monkeypatch.setattr(register.segment, "check_capture", lambda result: {
+        "status": "review", "reasons": ["폐가 영상 아래쪽에서 잘렸을 수 있습니다."],
+        "clipped_sides": ["bottom"], "border_touch": {"bottom": 0.4}})
+    monkeypatch.setattr(register, "check_quality", lambda gray, thresholds: PASS_RESULT)
+    return calls
+
+
+def test_registration_runs_ai_and_list_shows_status(dev, samples, fake_ai):
+    outcome = register._register_and_check(_meta(), _png(samples["normal"]))
+    assert fake_ai == [samples["normal"].shape]  # 등록한 영상으로 한 번 실행
+    assert outcome["ai"]["status"] == "review" and outcome["ai_error"] is None
+    newest = cases.search_cases(actor_uid=DEV_USER["uid"])[0]
+    assert newest["case_id"] == outcome["case_id"] and newest["latest_ai_status"] == "review"
+    assert newest["latest_quality_status"] == "pass"  # 화질 점검과 따로 저장된다
+
+
+def test_registration_without_ai_library_keeps_case(dev, samples, monkeypatch):
+    monkeypatch.setattr(register.segment, "is_available", lambda: False)
+    monkeypatch.setattr(register, "check_quality", lambda gray, thresholds: PASS_RESULT)
+    outcome = register._register_and_check(_meta(), _png(samples["normal"]))
+    assert outcome["ai"] is None and "설치되어 있지 않아" in outcome["ai_error"]
+    assert outcome["quality"] == PASS_RESULT
+    assert cases.load_case(outcome["case_id"], actor_uid=DEV_USER["uid"])["latest_ai_status"] is None
+
+
+@pytest.mark.parametrize("error", [MemoryError(), RuntimeError("secret-detail"), ValidationError("잘못된 영상")],
+                         ids=["memory", "unexpected", "validation"])
+def test_ai_failure_keeps_registration(dev, samples, fake_ai, monkeypatch, error):
+    def broken(gray):
+        raise error
+
+    monkeypatch.setattr(register.segment, "segment_chest", broken)
+    outcome = register._register_and_check(_meta(), _png(samples["normal"]))
+    assert outcome["ai"] is None and outcome["ai_error"] and "secret-detail" not in outcome["ai_error"]
+    assert outcome["quality"] == PASS_RESULT  # 화질 점검은 저장됐다
+    assert any(c["case_id"] == outcome["case_id"] for c in cases._DEV_REGISTERED_CASES)  # 등록은 유지
