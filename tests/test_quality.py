@@ -456,6 +456,10 @@ def test_panel_layout_css_fixes_image_column_and_centers_only_in_fullscreen(dev_
     assert f"flex: 0 0 {qp._PREVIEW_WIDTH}px" in css                           # 영상 칸을 px 너비로 고정
     assert "span.pacs-quality-image-col" in css and "@media (min-width: 641px)" in css   # 표시한 칸만, 넓은 화면만
     assert 'button[title="Exit fullscreen"]' in css and "justify-content: center" in css  # 전체화면일 때만 가운데
+    # 가운데 정렬은 표시가 든 영상 칸 안의 전체화면에만 건다 (영상 뷰어 등 다른 화면의 전체화면은 건드리지 않는다)
+    frame_rules = [rule for rule in css.split("}") if "stFullScreenFrame" in rule]
+    assert len(frame_rules) == 1
+    assert frame_rules[0].strip().startswith('div[data-testid="column"]:has(span.pacs-quality-image-col) ')
 
 
 def test_preview_cache_is_rebuilt_when_preview_size_changes(dev_app):
