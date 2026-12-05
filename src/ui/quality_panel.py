@@ -91,11 +91,12 @@ _PREVIEW_WIDTH = 400
 _IMAGE_INFO_COLUMNS = [2, 5]
 #: 영상 칸 표시. 이 표시가 든 칸만 LAYOUT_CSS가 영상 너비로 고정한다 (표시 자체는 화면에 보이지 않는다).
 _IMAGE_COLUMN_MARK = '<span class="pacs-quality-image-col"></span>'
-#: 화면 배치 CSS (자동 점검 탭 전용 표시와 전체화면에만 적용)
+#: 화면 배치 CSS (자동 점검 탭의 표시가 든 영상 칸에만 적용)
 #: 1. 영상 칸을 영상 너비로 고정한다: 영상이 왼쪽에 고정 크기로 있어도 설명이 바로 옆에서 시작한다.
 #:    좁은 화면(640px 이하)에서는 Streamlit이 칸을 위아래로 쌓으므로 넓은 화면에서만 적용한다.
 #: 2. 전체화면(⛶)에서 영상을 화면 가운데에 둔다. Streamlit은 전체화면 영상을 왼쪽에 붙여 그린다.
-#:    전체화면일 때만 적용되도록 "전체화면 닫기" 버튼이 있는 틀로 한정했다.
+#:    전체화면일 때만 적용되도록 "전체화면 닫기" 버튼이 있는 틀로 한정했고, 표시가 든 영상 칸 안의
+#:    영상에만 건다 (영상 뷰어 등 다른 화면의 전체화면은 건드리지 않는다).
 LAYOUT_CSS = (
     "<style>"
     "@media (min-width: 641px) {"
@@ -107,6 +108,7 @@ LAYOUT_CSS = (
     ' > div[data-testid="column"]:not(:has(span.pacs-quality-image-col))'
     " { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; } }"
     ' div[data-testid="element-container"]:has(span.pacs-quality-image-col) { display: none; }'
+    ' div[data-testid="column"]:has(span.pacs-quality-image-col)'
     ' [data-testid="stFullScreenFrame"]:has(button[title="Exit fullscreen"]) > div { justify-content: center; }'
     "</style>"
 )
