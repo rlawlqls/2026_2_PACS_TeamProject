@@ -64,9 +64,10 @@ DEFAULT_PARAMS = {
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 1.0, 8.0, 0.5
 PAN_CENTER = 50             # 이동 슬라이더 값(%) — 50이 가운데
 #: 화면에 그리는 영상 긴 변의 상한(px). 통계·처리는 원본 해상도로 한다.
-#: 전체화면(⛶)은 영상을 원래 픽셀 크기까지만 키우므로 720이면 화면의 절반도 못 채웠다 (H1).
+#: 전체화면(⛶)은 영상을 이 크기(원래 픽셀 크기)까지만 키운다. 1440이면 화면 높이를 꽉 채워 캡션이 잘렸고,
+#: 720이면 256px 영상이 2배(512px)에 그쳐 화면의 절반도 못 채웠다 (H1). 768은 256px 영상을 3배로 보여 준다.
 #: Streamlit 1.32는 폭이 1460px(MAXIMUM_CONTENT_WIDTH)을 넘는 영상을 다시 줄이므로 그보다 작게 둔다.
-DISPLAY_SIDE = 1440
+DISPLAY_SIDE = 768
 ROI_LINE_PER_SIDE = 360     # ROI 선 두께 = 화면 긴 변 / 이 값 (최소 2px). 해상도가 달라도 같은 굵기로 보인다
 ROI_COLOR = (255, 176, 32)  # 영상 위 ROI 사각형 색 (RGB, 주황)
 
@@ -82,11 +83,25 @@ GAUSSIAN_SIGMA_HELP = (
     "kernel이 커도 sigma가 작으면 거의 흐려지지 않습니다."
 )
 
-#: 전체화면(⛶)은 화면용 영상을 화면 높이에 맞춰 보여 준다 (화면용 영상의 긴 변은 최대 DISPLAY_SIDE).
+#: 전체화면(⛶)은 화면용 영상을 크게 보여 준다 (긴 변은 최대 DISPLAY_SIDE, 화면이 낮으면 화면 높이에 맞춘다).
 FULLSCREEN_NOTE = (
-    "영상 오른쪽 위 전체화면(⛶)을 누르면 화면 높이에 맞춰 크게 볼 수 있습니다. "
+    "영상 오른쪽 위 전체화면(⛶)을 누르면 더 크게 볼 수 있습니다. "
     "특정 부분을 실제 픽셀까지 보려면 왼쪽 '확대 배율'과 이동 슬라이더를 사용하세요."
 )
+
+#: 전체화면(⛶)에서 영상이 화면 높이를 꽉 채워 캡션이 잘리고 왼쪽에 붙는 것을 막는다.
+#: 표시용 빈 칸(.pacs-viewer-mark)이 든 영상 칸 안의 영상에만, 전체화면일 때(Streamlit이 object-fit을 붙일 때)만 적용한다.
+FULLSCREEN_STYLE = """<style>
+.element-container:has(.pacs-viewer-mark) { display: none; }
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-viewer-mark)
+  [data-testid="stFullScreenFrame"] > div:has(> [data-testid="stImage"] img[style*="object-fit"]) {
+  display: flex; justify-content: center; align-items: center; width: 100%;
+}
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"] > .element-container .pacs-viewer-mark)
+  [data-testid="stImage"] img[style*="object-fit"] {
+  max-height: calc(100vh - 160px) !important;
+}
+</style><span class="pacs-viewer-mark"></span>"""
 
 EDUCATION_NOTE = (
     "교육용 시연 기능입니다. 처리 결과는 보기 편하게 바꾼 영상일 뿐 원본을 대체하지 않으며, "
@@ -407,7 +422,8 @@ def render() -> None:
         f'{html.escape(str(case.get("description", "")))} · 영상 크기 {width}×{height}px'
     )
 
-    controls, images = st.columns([1, 3])
+    # 설정 칸과 영상 사이를 띄우고, 오른쪽 빈 칸으로 영상 영역을 줄인다 (넓은 화면에서 영상이 너무 커지지 않게).
+    controls, images, _ = st.columns([1, 2.6, 0.1], gap="medium")
 
     # ── 왼쪽: 처리 설정과 보기 설정 ───────────────────────────────────────────
     with controls:
@@ -460,6 +476,7 @@ def render() -> None:
 
     # ── 오른쪽: 원본 / 처리 결과 나란히 ───────────────────────────────────────
     with images:
+        st.markdown(FULLSCREEN_STYLE, unsafe_allow_html=True)
         x0, y0, x1, y1 = window
         left, right = st.columns(2, gap="medium")  # 원본과 결과(또는 안내문)가 붙어 보이지 않게
         with left:

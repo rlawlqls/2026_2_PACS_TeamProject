@@ -349,7 +349,7 @@ def test_viewer_zoom_and_pan_change_shown_image_and_range_caption(shown_images, 
     gray = at.session_state["viewer_cache"]["gray"]
     whole = shown_images[-1]
     assert "표시 범위: x 0–255, y 0–255 (배율 1.0×)" in _texts(at)
-    assert whole.shape == (1280, 1280, 3) and _has_roi_color(whole)
+    assert whole.shape == (768, 768, 3) and _has_roi_color(whole)
 
     at.slider(key="viewer_zoom").set_value(4.0).run()
 
@@ -704,7 +704,7 @@ def test_display_side_fits_streamlit_image_limit():
     # Streamlit은 이 폭을 넘는 영상을 다시 줄여(BILINEAR) 정수배 픽셀이 흐려진다.
     from streamlit.elements.image import MAXIMUM_CONTENT_WIDTH
 
-    assert viewer.DISPLAY_SIDE == 1440
+    assert viewer.DISPLAY_SIDE == 768                       # 256px 영상을 3배로, 전체화면에서 화면을 넘지 않게
     assert viewer.DISPLAY_SIDE <= MAXIMUM_CONTENT_WIDTH
 
 
@@ -753,18 +753,39 @@ def test_render_view_roi_rectangle_stays_inside_roi_at_default_resolution():
     roi = {"x": 64, "y": 64, "width": 128, "height": 128}
     color = np.array(viewer.ROI_COLOR, dtype=np.uint8)
 
-    view = viewer.render_view(gray, (0, 0, 256, 256), roi)   # 5배 → 화면 320~959
+    view = viewer.render_view(gray, (0, 0, 256, 256), roi)   # 3배 → 화면 192~575
 
     drawn = (view == color).all(axis=2)
     rows, cols = np.nonzero(drawn)
-    assert (rows.min(), rows.max(), cols.min(), cols.max()) == (320, 959, 320, 959)
-    thickness = round(view.shape[0] / viewer.ROI_LINE_PER_SIDE)   # 1280px → 4겹
-    assert thickness == 4
-    assert drawn[320:320 + thickness, 640].all() and not drawn[320 + thickness, 640]
+    assert (rows.min(), rows.max(), cols.min(), cols.max()) == (192, 575, 192, 575)
+    thickness = round(view.shape[0] / viewer.ROI_LINE_PER_SIDE)   # 768px → 2겹
+    assert thickness == 2
+    assert drawn[192:192 + thickness, 384].all() and not drawn[192 + thickness, 384]
 
 
 def test_viewer_shows_high_resolution_image_and_fullscreen_note(shown_images, dev_viewer):
-    assert max(shown_images[-1].shape[:2]) == 1280          # 256px 샘플의 5배 (예전에는 720)
+    assert max(shown_images[-1].shape[:2]) == 768           # 256px 샘플의 3배 (1440이면 전체화면에서 캡션이 잘렸다)
     assert "까지만 커집니다" not in viewer.FULLSCREEN_NOTE    # 고치기 전 한계 안내가 남아 있지 않다
     assert "전체화면" in viewer.FULLSCREEN_NOTE and "확대 배율" in viewer.FULLSCREEN_NOTE
     assert viewer.FULLSCREEN_NOTE in [c.value for c in dev_viewer.caption]
+
+
+def test_viewer_adds_fullscreen_style_only_for_its_own_images(dev_viewer):
+    style = viewer.FULLSCREEN_STYLE
+    assert viewer.FULLSCREEN_STYLE in [m.value for m in dev_viewer.markdown]
+    # 전체화면일 때만(Streamlit이 object-fit을 붙일 때) 뷰어 영상 칸 안의 영상에만 적용된다
+    assert 'img[style*="object-fit"]' in style and "max-height: calc(100vh - 160px)" in style
+    assert style.count(".pacs-viewer-mark") == 3                 # 숨기기 1 + 범위 지정 2
+    assert style.endswith('<span class="pacs-viewer-mark"></span>')  # 범위를 정하는 표시용 빈 칸
+
+
+def test_fullscreen_style_is_not_added_when_image_cannot_be_loaded(monkeypatch):
+    def missing(image_id):
+        raise NotFoundError("영상을 찾을 수 없습니다.")
+
+    monkeypatch.setattr(cases, "load_case", lambda case_id, *, actor_uid: {"case_id": case_id, "image_id": "img_x"})
+    monkeypatch.setattr(cases, "load_image", missing)
+    at = run_viewer()
+
+    assert not at.exception
+    assert viewer.FULLSCREEN_STYLE not in [m.value for m in at.markdown]   # 영상 칸이 없으면 스타일도 넣지 않는다
