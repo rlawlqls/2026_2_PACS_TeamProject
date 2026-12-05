@@ -32,9 +32,9 @@
 | 모델 | `torchxrayvision.baseline_models.chestx_det.PSPNet` (PSPNet 구조의 분할 모델). 가중치 파일 `pspnet_chestxray_best_model_4.pth`, 273MB |
 | 찾는 구조 | 14개: 왼쪽·오른쪽 쇄골, 견갑골, 폐, 폐문, 그리고 심장, 대동맥, 횡격막, 종격동, 기관, 척추. 이 기능은 **양쪽 폐와 심장**만 쓴다 |
 | 모델 출처 | Cohen et al., "TorchXRayVision: A library of chest X-ray datasets and models", MIDL 2022, [arXiv:2111.00595](https://arxiv.org/abs/2111.00595) |
-| 학습 데이터 (모델 제공자) | ChestX-Det. Lian et al., "A Structure-Aware Relation Network for Thoracic Diseases Detection and Segmentation", IEEE TMI 2021 (권·쪽·DOI는 확인 필요) |
+| 학습 데이터 (모델 제공자) | ChestX-Det. Lian et al., "A Structure-Aware Relation Network for Thoracic Diseases Detection and Segmentation", IEEE TMI 2021, [arXiv:2104.10326](https://arxiv.org/abs/2104.10326) (권·쪽은 확인 필요). 영상은 NIH ChestX-ray14에서 온 것이며 우리는 그 영상을 쓰지 않는다 |
 | 모델 구조 | Zhao et al., "Pyramid Scene Parsing Network", CVPR 2017 |
-| 이용 조건 | 라이브러리 본체는 Apache-2.0. 저장소 `LICENSE`가 기본 제공 모델은 "모델마다 이용 조건을 확인"하라고 적고 있어, 이 가중치의 이용 조건은 **확인 필요** |
+| 이용 조건 | 라이브러리 본체는 Apache-2.0. 저장소 `LICENSE`는 기본 제공 모델을 "모델마다 이용 조건을 확인"하라고 적는다. 이 모델 폴더(`baseline_models/chestx_det/LICENSE.txt`)와 가중치를 공개한 저장소(Deepwise-AILab/ChestX-Det-Dataset)의 `LICENSE`는 모두 Apache-2.0이고, 가중치에만 따로 붙은 조건은 적혀 있지 않다 (확인일 2026-12-05). 인용은 `sample_data/README.md` 4절 |
 | 모델의 공개 성능 수치 | 이 문서에서는 인용하지 않았다 (확인 필요) |
 | 입력 데이터 (우리 쪽) | LIDC-IDRI의 DX 흉부 X-ray 23장 (환자 10명, 1721×2007 – 2022×2022, 14-bit DICOM → `to_gray`로 8-bit 변환). 출처와 이용 조건은 `sample_data/README.md` |
 | 23장의 구성 | 사람이 눈으로 분류: 정면 12장, 측면 9장, 뼈 강조 영상 2장 (`LIDC-IDRI-0003/00000004.dcm`, `LIDC-IDRI-0007/00000003.dcm`). 목록은 실험 스크립트의 `CONFIG["frontal_files"]` |
