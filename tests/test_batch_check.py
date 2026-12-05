@@ -575,6 +575,28 @@ def test_screen_back_button_returns_to_list(monkeypatch):
     assert at.session_state["nav_screen"] == "list"
 
 
+def test_back_button_sits_in_title_row_like_other_screens(monkeypatch):
+    """[← 목록]은 제목 줄 오른쪽의 버튼 칸에 있다 (케이스·작업 화면과 같은 style.action_row, #127)."""
+    monkeypatch.setattr(st, "file_uploader", lambda *args, **kwargs: [])
+    at = run_screen()
+    title_col, back_col = at.columns[0], at.columns[1]
+    assert any("pacs-actions-mark" in m.value for m in title_col.markdown)   # 버튼 칸 폭을 맞추는 표시
+    assert [h.value for h in title_col.subheader] == ["영상 일괄 자동 점검"]
+    assert [b.key for b in back_col.button] == ["batch_back"]
+    back = back_col.button[0]
+    assert back.label == "← 목록" and back.proto.use_container_width          # 칸 폭을 채운다 (다른 화면과 같은 폭)
+    assert not title_col.button                                               # 제목 칸에는 버튼이 없다
+
+
+def test_back_button_stays_for_role_without_access(monkeypatch):
+    """일괄 점검을 쓸 수 없는 역할도 안내만 보고 갇히지 않게 [← 목록]은 그대로 보이고 동작한다."""
+    monkeypatch.setattr(st, "file_uploader", lambda *args, **kwargs: [])
+    at = run_screen("reviewer")
+    assert "batch_run" not in {b.key for b in at.button}
+    at = at.button(key="batch_back").click().run()
+    assert not at.exception and at.session_state["nav_screen"] == "list"
+
+
 # ---------------------------------------------------------------------------
 # 실제 모델 (LIDC-IDRI, 설치·데이터가 있을 때만)
 # ---------------------------------------------------------------------------

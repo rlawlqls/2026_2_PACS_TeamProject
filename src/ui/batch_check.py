@@ -622,8 +622,11 @@ def _render_detail(row: dict) -> None:
 
 
 def render() -> None:
-    st.button("← 목록", key="batch_back", on_click=_to_list)
-    style.page_header("영상 일괄 자동 점검", INTRO)
+    # 제목 줄 오른쪽에 [← 목록] (케이스 화면·작업 화면과 같은 자리, 헤더 버튼과 같은 폭 — style.action_row, #127)
+    title_col, (back_col,) = style.action_row(1)
+    with title_col:
+        style.page_header("영상 일괄 자동 점검", INTRO)
+    back_col.button("← 목록", key="batch_back", on_click=_to_list, use_container_width=True)
 
     user = st.session_state.get("auth_user") or {}
     if user.get("role") not in BATCH_ROLES:
