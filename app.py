@@ -21,7 +21,7 @@ if dev_mode and "auth_user" not in st.session_state:
 
 user = st.session_state.get("auth_user")
 if user is None:
-    login.render()
+    login.render()   # 로그인 화면에는 영상이 없어 데이터·AI 모델 출처를 표시하지 않는다 (#124)
     st.stop()
 
 if dev_mode:
@@ -49,6 +49,7 @@ if flash:
 # 관리자가 만든 임시 비밀번호로 처음 로그인하면 비밀번호부터 바꾼다 (§7 v2.8). 다른 화면은 보이지 않는다.
 if user.get("must_change_password") and not dev_mode:
     login.render_password(forced=True)
+    style.data_attribution()
     st.stop()
 
 
@@ -88,3 +89,6 @@ elif screen == "work":
                 renders[name]()
 else:
     case_list.render()
+
+# 모든 화면 맨 아래: 공개 데이터(LIDC-IDRI, CC BY 3.0)·AI 모델 출처 (#124). 화면이 중간에 return해도 여기까지 온다.
+style.data_attribution()
