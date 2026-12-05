@@ -10,6 +10,9 @@
     python docs/experiments/heldout_validation_experiment.py
     python docs/experiments/heldout_validation_experiment.py --skip-clipping   # 폐 자르기(약 30분) 생략
 
+배포 서버(JCloud)에서는 돌리지 않는다: 자료를 받는 `data/`가 앱의 영상 저장 폴더(STORAGE_DIR)와 같은 위치이고
+약 1.5GB를 쓴다. 각자 PC에서만 실행한다.
+
 자료 (모두 커밋하지 않는다)
 - 검증용 LIDC: `data/heldout/dicom/` — TCIA의 LIDC-IDRI DX 목록에서 개발용 10명을 뺀 뒤 앞에서부터 50명
   (결과를 보기 전에 정한 규칙). 114장.

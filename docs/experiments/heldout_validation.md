@@ -30,6 +30,7 @@
   - 출처·이용 조건·인용은 `sample_data/README.md` 3절.
 - **모델이 학습한 데이터(ChestX-Det)는 쓰지 않았다.** 이미 본 영상으로 재면 점수가 부풀려진다.
 - 영상과 마스크는 저장소에 올리지 않는다. `python docs/experiments/heldout_validation_experiment.py --download`로 받는다 (약 1.5GB).
+- ⚠️ **이 실험은 각자 PC에서만 돌린다. 배포 서버(JCloud)에서는 돌리지 않는다.** 자료를 받는 `data/`는 앱이 등록 영상을 저장하는 폴더(`STORAGE_DIR`)와 같은 위치이고, 서버 디스크(10GB)에 1.5GB를 더 쓰게 된다 (PR #100 리뷰).
 
 ### 검증용 LIDC 114장의 종류
 
