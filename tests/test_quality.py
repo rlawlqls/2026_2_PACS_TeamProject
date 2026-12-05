@@ -633,3 +633,16 @@ def test_ai_section_shows_error_when_model_cannot_be_loaded(ai_panel, monkeypatc
     assert not at.exception
     assert any("AI 모델 파일을 불러오지 못했습니다" in e for e in texts(at.error))
     assert "quality_ai_cache" not in at.session_state
+
+
+def test_ai_section_shows_plain_message_for_unexpected_error(ai_panel, monkeypatch):
+    """추론 중 torch 오류(메모리 부족 등)가 나도 traceback 대신 안내 문구를 보여 준다 (PR #91 리뷰)."""
+    def broken(gray):
+        raise RuntimeError("out of memory: secret-path /srv/model")
+
+    monkeypatch.setattr(segment, "_predict", broken)
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert not at.exception
+    assert any("예상하지 못한 오류가 발생했습니다" in e for e in texts(at.error))
+    assert not any("secret-path" in e for e in texts(at.error))     # 내부 오류 문구는 화면에 내보내지 않는다
+    assert "quality_ai_cache" not in at.session_state
