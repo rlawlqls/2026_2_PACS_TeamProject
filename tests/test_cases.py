@@ -919,3 +919,23 @@ def test_dev_mode_ai_check_shows_in_list(dev_env, samples, monkeypatch):
     assert case["latest_ai_status"] == "pass"
     other = next(c for c in search_cases(actor_uid=DEV_UID) if c["image_id"] == "img_dev_dark")
     assert other["latest_ai_status"] is None
+
+
+def test_save_ai_check_keeps_integers_and_drops_nan_in_model(env, samples):
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    model = {"input_size": np.int64(512), "threshold": np.float32(0.5), "score": float("nan"), "ok": np.bool_(True)}
+    ai_id = cases.save_ai_check(image_id, _capture(), model)
+    saved = db.data["ai_checks"][ai_id]["model"]
+    assert saved["input_size"] == 512 and type(saved["input_size"]) is int  # 3.0이 아닌 3 (PR #105 리뷰)
+    assert saved["threshold"] == 0.5 and saved["score"] is None and saved["ok"] is True
+
+
+@pytest.mark.parametrize("touch", [{"bottom": float("nan")}, {"bottom": 1.5}, {"top": -0.1}],
+                         ids=["nan", "over_one", "negative"])
+def test_save_ai_check_rejects_bad_border_touch(env, samples, touch):
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(ValidationError, match="0~1"):
+        cases.save_ai_check(image_id, _capture(border_touch=touch), AI_MODEL)
+    assert not db.data.get("ai_checks")

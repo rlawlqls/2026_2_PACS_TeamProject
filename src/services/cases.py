@@ -831,12 +831,13 @@ _DEV_AI: dict[str, dict] = {}   # 개발 모드: image_id → 최신 AI 점검 �
 
 
 def _plain(value):
-    """Firestore에 넣을 수 있는 단순 값만 남긴다 (numpy 숫자 → float, 그 밖의 객체는 문자열)."""
-    if isinstance(value, (bool, str)) or value is None:
-        return value
-    if isinstance(value, (int, float, np.number)):
-        number = float(value) if not isinstance(value, int) else value
-        return None if number != number else number  # NaN은 저장하지 않는다
+    """Firestore에 넣을 수 있는 단순 값만 남긴다 (정수는 int, 실수는 float, NaN·무한대는 None, 그 밖의 객체는 문자열)."""
+    if isinstance(value, (bool, np.bool_)) or isinstance(value, str) or value is None:
+        return bool(value) if isinstance(value, np.bool_) else value
+    if isinstance(value, (int, np.integer)):
+        return int(value)  # np.int64(3) → 3 (3.0이 되지 않게, PR #105 리뷰)
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(value) else None
     return str(value)
 
 
@@ -862,6 +863,8 @@ def _validate_ai_result(capture: dict, model: dict) -> dict:
         clean_touch = {key: float(value) for key, value in touch.items()}
     except (TypeError, ValueError) as err:
         raise ValidationError("경계 접촉 비율은 숫자여야 합니다.") from err
+    if any(not math.isfinite(v) or not 0.0 <= v <= 1.0 for v in clean_touch.values()):
+        raise ValidationError("경계 접촉 비율은 0~1 사이 숫자여야 합니다.")  # NaN·범위 밖 거절 (PR #105 리뷰)
     if not isinstance(model, dict) or not model:
         raise ValidationError("AI 모델 정보(model)가 있어야 합니다.")
     return {
