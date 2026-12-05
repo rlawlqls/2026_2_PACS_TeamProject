@@ -1,30 +1,255 @@
 # 영상 품질 자동 점검 — 교육용 웹 PACS
 
-초급프로젝트 팀 프로젝트. 팀 규칙은 [AGENTS.md](AGENTS.md), [docs/GIT_RULES.md](docs/GIT_RULES.md), [docs/TEAM_CONTRACT.md](docs/TEAM_CONTRACT.md)를 따른다.
+> **교육용 시연 서비스입니다. 실제 진료·진단에 쓰지 않습니다.** 실제 환자정보가 담긴 영상은 올리지 마세요. 공개·비식별 데이터(LIDC-IDRI)와 코드로 만든 모의 영상만 사용합니다.
 
-## 설치
+흉부 X-ray 영상을 **등록 → 자동 화질 점검 → 영상 처리·ROI 분석 → 검토자 배정·검토 → 완료**까지 처리하는 웹 PACS입니다.
+초급프로젝트 팀 프로젝트 (Python + Streamlit + Firebase Authentication + Cloud Firestore + JCloud).
 
-- Python **3.11**을 사용한다 (팀 공통 버전; 3.13에서는 `numpy==1.26.4` 설치가 실패할 수 있다).
+- 팀 규칙: [AGENTS.md](AGENTS.md), [docs/GIT_RULES.md](docs/GIT_RULES.md)
+- 함수·데이터·권한 계약: [docs/TEAM_CONTRACT.md](docs/TEAM_CONTRACT.md)
+- 비교 실험 기록: [docs/experiments/](docs/experiments/)
 
-TODO: 가상환경 생성, `pip install -r requirements.txt`, `.env` 설정 방법
+## 목차
 
-## 실행
+1. [주요 기능과 역할](#1-주요-기능과-역할)
+2. [설치](#2-설치)
+3. [환경 설정 (.env)](#3-환경-설정-env)
+4. [로컬 실행](#4-로컬-실행)
+5. [개발 모드 (Firebase 없이 화면 보기)](#5-개발-모드-firebase-없이-화면-보기)
+6. [테스트](#6-테스트)
+7. [Firebase 설정](#7-firebase-설정)
+8. [시연 데이터 준비](#8-시연-데이터-준비)
+9. [JCloud 배포·실행·복구](#9-jcloud-배포실행복구)
+10. [기능별 사용법 (담당자별)](#10-기능별-사용법-담당자별)
+11. [알려진 한계](#11-알려진-한계)
+12. [팀](#12-팀)
 
-TODO: `streamlit run app.py` 실행 방법
+---
 
-## 테스트
+## 1. 주요 기능과 역할
 
-TODO: `python -m pytest -q` 실행 방법과 결과 확인
+### 화면 흐름
 
-## 개발 모드
+```text
+로그인 ─→ 케이스 목록 ─[열기]→ 케이스 화면 ─[검토 시작 / 작업 화면 열기]→ 작업 화면
+              │                (진행 단계·영상·배정·삭제)                  ├ 영상 뷰어·ROI
+              ├[+ 케이스 등록]→ 영상 등록 (DICOM 태그 자동 입력·자동 점검)  ├ 자동 점검 (화질 + AI 촬영 점검)
+              ├[영상 일괄 점검]→ 여러 장 한 번에 점검 (저장하지 않음)        └ 검토·이력
+              └[사용자 관리] (관리자만) → 계정 만들기·역할·비밀번호 초기화
+```
 
-Firebase 없이 화면을 확인할 때 쓴다 (TEAM_CONTRACT §7.1).
+### 역할
+
+계정은 **관리자가 만들어 줍니다** (직접 가입 없음). 처음 받은 임시 비밀번호로 로그인하면 비밀번호부터 바꿉니다.
+
+| 역할 | 할 수 있는 일 |
+|---|---|
+| 접수 담당 (`registrar`) | 영상 등록, 본인 등록 케이스 조회, 작업 화면의 **영상 뷰어 탭만**, 접수 상태 케이스 삭제, 영상 일괄 점검 |
+| 검토 담당 (`reviewer`) | **본인에게 배정된 케이스만** 조회, 검토 시작·메모·리포트·재검토 요청·완료 |
+| 관리자 (`admin`) | 모든 케이스, 검토자 배정, 사용자 관리(계정 만들기·역할·비활성화·비밀번호 초기화) |
+
+### 업무 상태
+
+`접수(registered)` → `배정(assigned)` → `검토 중(reviewing)` → `완료(completed)`, 예외로 `재검토 요청(needs_review)`.
+자동 화질 점검 결과(`경고 없음`/`확인 필요`)는 업무 상태와 별개이며 **의학적 판정이 아닙니다.**
+
+---
+
+## 2. 설치
+
+**Python 3.11**을 사용합니다 (팀 공통 버전. 3.13 이상에서는 `numpy==1.26.4` 설치가 실패할 수 있습니다).
+
+```bash
+git clone https://github.com/rlawlqls/2026_2_PACS_TeamProject.git
+cd 2026_2_PACS_TeamProject
+
+python3.11 -m venv .venv
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+
+pip install -r requirements.txt
+```
+
+- AI 모델용 `torch`·`torchvision`·`torchxrayvision` 때문에 설치 용량이 **약 1GB** 늘어납니다. `requirements.txt` 첫 줄의 주소 덕분에 리눅스·윈도우에서도 GPU용이 아닌 **CPU용**이 설치됩니다.
+- AI 라이브러리를 설치하지 않아도 앱과 테스트는 동작하고, AI 부분만 "설치되어 있지 않습니다" 안내가 나옵니다.
+- 라이브러리 추가·버전 변경은 팀 규칙(TEAM_CONTRACT §12)을 따릅니다. `pip freeze`로 덮어쓰지 않습니다.
+
+---
+
+## 3. 환경 설정 (.env)
+
+`.env.example`을 복사해 저장소 맨 위에 `.env`를 만듭니다. **`.env`와 서비스 계정 키 파일은 절대 커밋하지 않습니다** (`.gitignore` 처리).
+
+```bash
+cp .env.example .env               # Windows: copy .env.example .env
+```
+
+| 이름 | 설명 |
+|---|---|
+| `APP_ENV` | `development`(개발 모드, 로그인 없음) 또는 `production`(실제 Firebase 로그인). **값이 없으면 `production`** |
+| `FIREBASE_PROJECT_ID` | Firebase 프로젝트 ID |
+| `FIREBASE_WEB_API_KEY` | Firebase 웹 API 키 (이메일·비밀번호 로그인에 사용) |
+| `FIREBASE_SERVICE_ACCOUNT_PATH` | 서비스 계정 키 파일 경로 (로컬용, **저장소 밖**에 두기를 권장) |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | 키 파일 **내용** 자체 (배포 서버에서 파일 대신 쓸 때) |
+| `STORAGE_BACKEND` | `local`(폴더에 저장) 또는 `firebase`(Firebase Storage) |
+| `STORAGE_DIR` | `local`일 때 영상 저장 폴더. 서버에서는 **재시작해도 남는 경로** |
+| `FIREBASE_STORAGE_BUCKET` | `STORAGE_BACKEND=firebase`일 때만 |
+
+Firebase 값을 얻는 방법은 [7. Firebase 설정](#7-firebase-설정)을 보세요. Firebase 없이 화면만 보려면 `APP_ENV=development`만 있으면 됩니다.
+
+---
+
+## 4. 로컬 실행
+
+```bash
+streamlit run app.py
+```
+
+브라우저에서 <http://localhost:8501> 이 열립니다. `APP_ENV=production`이면 로그인 화면이 먼저 나옵니다.
+
+---
+
+## 5. 개발 모드 (Firebase 없이 화면 보기)
+
+TEAM_CONTRACT §7.1. 팀원이 Firebase 키 없이 자기 화면을 만들고 확인할 때 씁니다.
 
 ```bash
 APP_ENV=development streamlit run app.py
+# Windows PowerShell: $env:APP_ENV="development"; streamlit run app.py
+# 또는 .env에 APP_ENV=development
 ```
 
-- 로그인 없이 가상 관리자(admin)로 들어가고, `make_samples()`로 만든 샘플 영상이 개발용 케이스로 보인다.
-- `APP_ENV`가 없거나 `development`가 아니면 개발 모드는 꺼진다. **배포 환경에서는 반드시 `production`.**
+- 로그인 없이 **가상 관리자**로 들어가고, 코드로 만든 샘플 영상이 개발용 케이스(`DEV-001` …)로 보입니다.
+- 등록·처리 결과는 메모리에만 있어 **앱을 끄면 사라집니다.** 배정·검토 시작, 사용자 관리처럼 실제 계정이 필요한 기능은 동작하지 않습니다.
+- `APP_ENV`가 없거나 `development`가 아니면 개발 모드는 꺼집니다. **배포 환경에서는 반드시 `production`.**
 
-TODO: Windows PowerShell 실행 방법, `.env`로 설정하는 방법
+---
+
+## 6. 테스트
+
+```bash
+python -m pytest -q
+```
+
+- 마지막 줄이 `NNN passed, N skipped`이면 정상입니다 (2026-12-05 기준 `967 passed, 8 skipped`).
+- 테스트는 실제 Firebase에 접속하지 않습니다 (가짜 Firestore·임시 폴더 사용).
+- AI 라이브러리를 설치하지 않았거나 모델 파일을 받지 않았으면 AI 실제 추론 테스트는 건너뜁니다(skipped).
+- 커밋 전에 실행하고, PR을 머지하기 직전에 최신 `main`을 합쳐 다시 실행합니다 (docs/GIT_RULES.md §5).
+
+---
+
+## 7. Firebase 설정
+
+처음 한 번만 합니다 (배포 담당이 이미 만든 프로젝트를 쓰면 키만 받으면 됩니다).
+
+1. [Firebase 콘솔](https://console.firebase.google.com/)에서 프로젝트를 만듭니다.
+2. **Authentication → 로그인 방법 → 이메일/비밀번호** 사용. 계정은 서버가 만들므로 공개 가입은 쓰지 않습니다.
+3. **Firestore Database** 만들기 → **프로덕션 모드**. 서버는 Admin SDK로 접근하므로 외부 접근은 막아 둡니다.
+4. **프로젝트 설정 → 서비스 계정 → 새 비공개 키 생성** → JSON 파일을 **저장소 밖**에 두고 `.env`의 `FIREBASE_SERVICE_ACCOUNT_PATH`에 경로를 적습니다.
+5. **프로젝트 설정 → 일반 → 웹 API 키**를 `.env`의 `FIREBASE_WEB_API_KEY`에 넣습니다.
+
+### 첫 관리자 계정 만들기
+
+앱 안에는 아직 관리자가 없으므로 **첫 관리자만 콘솔에서** 만듭니다. 나머지 계정은 관리자가 앱의 [사용자 관리]에서 만듭니다.
+
+1. **Authentication → 사용자 추가**로 이메일·비밀번호를 만들고, 생성된 **사용자 UID**를 복사합니다.
+2. **Firestore → `users` 컬렉션 → 문서 ID = 그 UID**로 문서를 만듭니다.
+
+   | 필드 | 형식 | 값 |
+   |---|---|---|
+   | `display_name` | string | 예) 관리자 |
+   | `email` | string | 1번의 이메일 |
+   | `role` | string | `admin` |
+   | `active` | boolean | `true` |
+   | `must_change_password` | boolean | `false` |
+   | `created_at` | timestamp | 지금 시각 |
+
+3. 앱에서 그 계정으로 로그인 → [사용자 관리] → [＋ 계정 만들기]로 접수 담당·검토 담당 계정을 만듭니다.
+
+비밀번호를 잊은 직원은 관리자가 **[비밀번호 초기화]**로 같은 계정에 임시 비밀번호를 줍니다 (계정을 지우고 다시 만들면 기존 케이스와 연결이 끊깁니다).
+
+---
+
+## 8. 시연 데이터 준비
+
+영상 파일은 저장소에 커밋하지 않습니다. 각자 아래 명령으로 만들거나 받습니다.
+
+```bash
+# 코드로 만든 모의 영상 7종 (정상·어두움·밝음·저대비·흐림·가우시안 잡음·점 잡음) → sample_data/*.png
+python sample_data/generate_samples.py
+
+# 공개 흉부 X-ray DICOM (LIDC-IDRI, 10케이스) → dicom_data/LIDC-IDRI-XXXX/*.dcm
+python sample_data/download_lidc.py
+```
+
+- LIDC-IDRI 출처·라이선스(CC BY 3.0)·이용 조건은 [sample_data/README.md](sample_data/README.md)에 있습니다.
+- **같은 파일은 한 번만 등록할 수 있습니다** (중복 등록 방지). 같은 환자 ID(케이스 이름)라도 다른 영상이면 등록됩니다.
+
+### 시연 순서 예시
+
+1. 관리자: 접수 담당·검토 담당 계정 만들기
+2. 접수 담당: `.dcm` 등록 → 검사 정보 자동 입력 → 자동 화질 점검 결과 확인
+3. 관리자: 케이스 열기 → 검토자 배정
+4. 검토 담당: [검토 시작] → 영상 뷰어(CLAHE·Gaussian·Median, ROI) → 처리 결과 저장 → 자동 점검·AI 촬영 점검 → 메모·리포트 → 완료
+5. 케이스 목록에서 완료된 업무 다시 열어 이력 조회
+
+---
+
+## 9. JCloud 배포·실행·복구
+
+> **작성 중 (A 이아림).** 배포 후 실제 절차로 채웁니다.
+
+- 서버: JCloud 인스턴스 (Ubuntu 24.04), `main` 브랜치 코드만 배포합니다 (docs/GIT_RULES.md §7).
+- 접속 주소: _(배포 후 기록)_
+- 설치·실행 순서: _(배포 후 기록 — Python 3.11 설치, clone, `pip install`, `.env`·키 파일 복사, 서비스로 등록)_
+- 업데이트: _(배포 후 기록 — `git pull` → `pip install -r requirements.txt` → 서비스 재시작)_
+- 꺼졌을 때 복구: _(배포 후 기록)_
+- 서버 사양과 AI 모델: 추론할 때 메모리 약 1.7GB, 모델 파일 273MB(처음 실행할 때 한 번 내려받음). 사양이 부족하면 서버에서는 AI를 끄고 AI 시연은 로컬에서 합니다 (TEAM_CONTRACT §11.2).
+- 배포 확인: `APP_ENV=production`으로 로그인 우회가 꺼져 있는지, 서비스를 재시작해도 데이터가 남는지 확인합니다.
+
+---
+
+## 10. 기능별 사용법 (담당자별)
+
+> 각 담당자가 자기 절을 채웁니다 (TEAM_CONTRACT §2). 사용법, 설정값의 의미, 한계를 짧게 적어 주세요.
+
+### 10.1 로그인·계정·케이스 목록·등록·저장 (A 이아림)
+
+- **로그인**: 관리자가 만든 계정으로 로그인. 첫 로그인은 비밀번호 변경 화면만 보입니다. 헤더 [비밀번호 변경]으로 언제든 바꿀 수 있습니다.
+- **케이스 목록**: 업무 구분(처리할 업무·재검토 요청·완료된 업무·전체)과 필터(케이스·검사 종류·담당 검토자·자동 점검). 역할별로 볼 수 있는 케이스만 보입니다.
+- **영상 등록**: DICOM은 환자 ID·검사 종류·설명을 태그에서 자동 입력(수정 가능), PNG·JPEG는 직접 입력. 25MB 이하. 등록하면 원본을 그대로 보관하고 자동 화질 점검을 실행합니다.
+- **케이스 화면**: 진행 단계, 영상·검사 정보, 역할별 작업(배정·검토 시작·재개). 접수 상태에서는 등록자·관리자가 케이스를 삭제할 수 있습니다.
+- **사용자 관리**(관리자): 계정 만들기, 역할 변경, 비활성화(퇴사자), 비밀번호 초기화, 삭제(업무 기록이 없는 계정만).
+
+### 10.2 영상 뷰어·CLAHE·ROI (B 김지빈)
+
+_TODO: B가 작성_
+
+### 10.3 자동 점검·AI 촬영 점검·영상 일괄 점검 (C 박철우)
+
+_TODO: C가 작성_
+
+### 10.4 검토·이력·Median (D 이지우)
+
+_TODO: D가 작성_
+
+---
+
+## 11. 알려진 한계
+
+- 교육용 시연이며 진단 성능을 주장하지 않습니다. 자동 점검의 `경고 없음`은 팀 기준상 경고가 없다는 뜻일 뿐입니다.
+- 뷰어는 Window/Level, 3D·MPR, DICOM 네트워크 통신을 지원하지 않습니다 (TEAM_CONTRACT §3.5).
+- 비밀번호 찾기(이메일)는 없습니다. 관리자가 비밀번호를 초기화합니다.
+- 중복 등록 방지 기능 이전에 등록된 영상은 중복 확인 대상이 아닙니다.
+- 업로드 파일은 서버 폴더(`STORAGE_DIR`)에 저장되며 백업은 별도로 하지 않습니다.
+- _(각 담당자가 자기 기능의 한계를 추가)_
+
+---
+
+## 12. 팀
+
+| 역할 | 이름 | 담당 |
+|---|---|---|
+| A | 이아림 | 공통 기반(저장·조회·로그인·권한), 목록·케이스·등록·사용자 관리 화면, 배포 |
+| B | 김지빈 | CLAHE, ROI, 영상 뷰어 |
+| C | 박철우 | Gaussian, 자동 화질 점검, DICOM 읽기, AI 촬영 점검, 일괄 점검 |
+| D | 이지우 | Median, 업무 상태·검토·이력·리포트 |
