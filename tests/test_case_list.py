@@ -173,3 +173,39 @@ def test_quality_filter_next_to_reviewer_filter(monkeypatch):
     assert not at.exception
     assert any("조건에 맞는 케이스가 없습니다" in i.value for i in at.info)   # 개발 샘플은 모두 점검 전
     assert at.button(key="case_list_group_처리할 업무").label == "처리할 업무  7"  # 건수는 업무 구분 기준
+
+
+# --- 영상 일괄 점검 화면 연결 (계약 v2.9 §6.1·§7) ------------------------------------
+
+def _list_as(monkeypatch, user):
+    monkeypatch.setenv("APP_ENV", "development")
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    if user is not None:
+        at.session_state["auth_user"] = dict(user)
+    return at.run()
+
+
+def test_batch_button_opens_batch_screen_and_back(monkeypatch):
+    at = _list_as(monkeypatch, None)  # 개발 모드 가상 관리자
+    at.button(key="case_list_batch").click().run()
+    assert not at.exception
+    assert at.session_state["nav_screen"] == "batch"
+    assert any(e.value == "영상 일괄 자동 점검" for e in at.subheader)
+    at.button(key="batch_back").click().run()
+    assert at.session_state["nav_screen"] == "list" and any(e.value == "케이스 목록" for e in at.subheader)
+
+
+def test_registrar_sees_batch_button(monkeypatch):
+    at = _list_as(monkeypatch, {"uid": "dev-reg", "role": "registrar", "display_name": "접수", "id_token": ""})
+    assert any(b.key == "case_list_batch" for b in at.button)
+
+
+def test_reviewer_cannot_open_batch_screen(monkeypatch):
+    reviewer = {"uid": "dev-rev", "role": "reviewer", "display_name": "검토", "id_token": ""}
+    at = _list_as(monkeypatch, reviewer)
+    assert not any(b.key == "case_list_batch" for b in at.button)  # 버튼이 없다
+    at.session_state["nav_screen"] = "batch"  # 세션 값을 억지로 바꿔도
+    at.run()
+    assert not at.exception
+    assert not any(e.value == "영상 일괄 자동 점검" for e in at.subheader)
+    assert any(e.value == "케이스 목록" for e in at.subheader)
