@@ -27,6 +27,74 @@ logger = logging.getLogger(__name__)
 
 APP_NAME = "영상 품질 자동 점검"
 
+_NAV_SCREENS = {"list", "case", "work", "register", "batch", "users", "password"}
+_CASE_SCREENS = {"case", "work"}
+_NAV_ROUTE_KEY = "_nav_route"
+_NAV_SCREEN_KEY = "_nav_screen"
+_NAV_CASE_KEY = "_nav_case_id"
+
+
+def _route_value(screen: str, case_id: str | None) -> str:
+    """화면 상태를 브라우저 방문 기록에 넣을 단일 query parameter 값으로 만든다."""
+    if screen in _CASE_SCREENS and case_id:
+        return f"{screen}:{case_id}"
+    return screen if screen in _NAV_SCREENS else "list"
+
+
+def _route_state(route: str | None) -> tuple[str, str | None]:
+    """URL의 route 값을 허용된 화면과 케이스 ID로 해석한다. 잘못된 값은 목록으로 보낸다."""
+    if not route:
+        return "list", None
+    screen, separator, case_id = route.partition(":")
+    if screen not in _NAV_SCREENS:
+        return "list", None
+    if screen in _CASE_SCREENS:
+        return (screen, case_id) if separator and case_id else ("list", None)
+    return screen, None
+
+
+def sync_navigation() -> str:
+    """session_state 화면 이동과 브라우저의 뒤로·앞으로 가기를 양방향으로 맞춘다.
+
+    버튼 콜백이 ``nav_screen``을 바꾸면 query parameter 하나를 갱신해 방문 기록을
+    남긴다. 브라우저 뒤로·앞으로 가기로 query parameter가 바뀌면 반대로 세션을
+    복원한다. 최초 실행에서는 URL이 있으면 새로고침·공유 URL로 보고 URL을 우선한다.
+    """
+    route = st.query_params.get("route")
+    screen = str(st.session_state.get("nav_screen", "list"))
+    case_id = st.session_state.get("selected_case_id")
+
+    if _NAV_ROUTE_KEY not in st.session_state:
+        if route is not None:
+            screen, case_id = _route_state(route)
+            st.session_state["nav_screen"] = screen
+            if case_id:
+                st.session_state["selected_case_id"] = case_id
+        st.session_state[_NAV_ROUTE_KEY] = route
+        st.session_state[_NAV_SCREEN_KEY] = screen
+        st.session_state[_NAV_CASE_KEY] = case_id
+        return screen
+
+    previous_route = st.session_state.get(_NAV_ROUTE_KEY)
+    previous_screen = st.session_state.get(_NAV_SCREEN_KEY, "list")
+    previous_case = st.session_state.get(_NAV_CASE_KEY)
+
+    if route != previous_route:
+        # 주소가 먼저 바뀌었으므로 브라우저 뒤로·앞으로 가기다.
+        screen, case_id = _route_state(route)
+        st.session_state["nav_screen"] = screen
+        if case_id:
+            st.session_state["selected_case_id"] = case_id
+    elif screen != previous_screen or (screen in _CASE_SCREENS and case_id != previous_case):
+        # 세션이 먼저 바뀌었으므로 앱 버튼으로 이동했다. 값 하나만 써서 기록도 하나만 남긴다.
+        route = _route_value(screen, case_id)
+        st.query_params["route"] = route
+
+    st.session_state[_NAV_ROUTE_KEY] = route
+    st.session_state[_NAV_SCREEN_KEY] = screen
+    st.session_state[_NAV_CASE_KEY] = case_id
+    return screen
+
 # 예외 메시지가 비어 있을 때 보여 줄 기본 한국어 안내
 _DEFAULT_ERROR_MESSAGES = {
     ValidationError: "입력값을 확인해 주세요.",
