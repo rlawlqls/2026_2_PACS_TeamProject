@@ -231,3 +231,23 @@ def test_ai_failure_keeps_registration(dev, samples, fake_ai, monkeypatch, error
     assert outcome["ai"] is None and outcome["ai_error"] and "secret-detail" not in outcome["ai_error"]
     assert outcome["quality"] == PASS_RESULT  # 화질 점검은 저장됐다
     assert any(c["case_id"] == outcome["case_id"] for c in cases._DEV_REGISTERED_CASES)  # 등록은 유지
+
+
+# --- PR #105 리뷰 반영 -----------------------------------------------------------
+
+def test_non_xray_exam_skips_ai(dev, samples, fake_ai):
+    meta = {**_meta(), "exam_type": "CT"}
+    outcome = register._register_and_check(meta, _png(samples["normal"]))
+    assert fake_ai == []  # 모델을 부르지 않는다 (20초 기다리지 않음)
+    assert outcome["ai"] is None and outcome["ai_error"] is None and "X-ray만" in outcome["ai_skipped"]
+    assert cases.load_case(outcome["case_id"], actor_uid=DEV_USER["uid"])["latest_ai_status"] is None
+
+
+def test_unexpected_image_load_error_keeps_registration(dev, samples, monkeypatch):
+    def broken(image_id):
+        raise RuntimeError("secret-detail")
+
+    monkeypatch.setattr(register, "load_image", broken)
+    outcome = register._register_and_check(_meta(), _png(samples["normal"]))  # 예외가 화면까지 올라가지 않는다
+    assert "secret-detail" not in outcome["quality_error"] and outcome["ai_error"]
+    assert any(c["case_id"] == outcome["case_id"] for c in cases._DEV_REGISTERED_CASES)
