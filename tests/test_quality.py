@@ -708,3 +708,85 @@ def test_ai_section_shows_plain_message_for_unexpected_error(ai_panel, monkeypat
     assert not any("secret-path" in e for e in texts(at.error))     # 내부 오류 문구는 화면에 내보내지 않는다
     assert "quality_ai_cache" not in at.session_state
 
+
+# --- AI 촬영 점검 결과 저장 (계약 v2.10: 자동 점검 탭에서 다시 실행하면 save_ai_check로 저장) ---
+
+def test_ai_section_saves_result_when_run_and_shows_saved_status(ai_panel):
+    at = ai_panel["at"]
+    assert any("저장된 최근 AI 촬영 점검" in m and "폐 잘림 없음" in m for m in texts(at.markdown))   # 케이스의 latest_ai_status
+    at = at.button(key="quality_ai_run").click().run()
+    assert not at.exception
+    assert len(ai_panel["saved"]) == 1
+    saved = ai_panel["saved"][0]
+    assert saved["image_id"] == "img_case_a" and saved["actor_uid"] == "u1"
+    assert saved["capture"]["status"] == "pass" and set(saved["capture"]) >= {"status", "reasons", "clipped_sides", "border_touch"}
+    assert saved["model"]["model_name"] == "chestx-det-pspnet" and saved["model"]["segment_version"] == segment.SEGMENT_VERSION
+    json.dumps(saved["capture"]), json.dumps(saved["model"])        # 마스크 같은 배열이 섞여 있지 않다
+    assert "AI 촬영 점검 결과를 저장했습니다 (ai_1)." in texts(at.success)
+    at = at.run()                                                   # 다시 그려도 다시 저장하지 않고, 안내는 한 번만
+    assert len(ai_panel["saved"]) == 1
+    assert not any("AI 촬영 점검 결과를 저장했습니다" in m for m in texts(at.success))
+
+
+def test_ai_section_saved_status_follows_new_result(ai_panel):
+    """저장된 상태가 '경고 없음'인 케이스에서 다시 실행한 결과가 '확인 필요'면, 저장된 최근 점검도 바뀌어 보인다."""
+    ai_panel["probs"] = ai_fake_probs(lung_bottom=512)
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert ai_panel["saved"][0]["capture"]["status"] == "review"
+    assert ai_panel["saved"][0]["capture"]["clipped_sides"] == ["bottom"]
+    line = next(m for m in texts(at.markdown) if "저장된 최근 AI 촬영 점검" in m)
+    assert "확인 필요" in line and "폐 잘림 없음" not in line
+
+
+def test_ai_section_shows_ai_check_pending_when_case_has_no_saved_result(ai_panel, monkeypatch):
+    monkeypatch.setattr(cases, "load_case",
+                        lambda case_id, *, actor_uid: {"case_id": case_id, "image_id": f"img_{case_id}",
+                                                       "case_label": "AI", "latest_quality_status": "pass"})
+    at = run_panel('st.session_state["selected_case_id"] = "case_a"')
+    assert any("저장된 최근 AI 촬영 점검" in m and "AI 점검 전" in m for m in texts(at.markdown))
+
+
+@pytest.mark.parametrize("error, text", [
+    (PermissionDeniedError("이 케이스를 볼 권한이 없습니다."), "이 케이스를 볼 권한이 없습니다."),
+    (StorageError("AI 점검 결과를 저장하지 못했습니다. 등록된 영상은 그대로 있습니다."), "AI 점검 결과를 저장하지 못했습니다."),
+])
+def test_ai_section_keeps_result_on_screen_when_save_fails(ai_panel, error, text):
+    ai_panel["save_error"] = error
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert not at.exception
+    assert any(text in e for e in texts(at.error))
+    assert any("화면에서만 확인할 수 있습니다" in w for w in texts(at.warning))
+    assert "폐가 영상 경계에 닿지 않았습니다 (의학적 판정 아님)." in texts(at.success)   # 실행한 결과는 그대로 보여 준다
+    line = next(m for m in texts(at.markdown) if "저장된 최근 AI 촬영 점검" in m)
+    assert "폐 잘림 없음" in line                                     # 저장된 상태는 예전 것 그대로
+
+
+def test_ai_section_does_not_save_when_model_fails(ai_panel, monkeypatch):
+    def broken(gray):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(segment, "_predict", broken)
+    at = ai_panel["at"].button(key="quality_ai_run").click().run()
+    assert not at.exception and ai_panel["saved"] == []
+
+
+def test_save_ai_result_returns_id_or_error_without_raising(monkeypatch):
+    result = {"capture": {"status": "pass"}, "model": {"model_name": "m"}}
+    calls = []
+    monkeypatch.setattr(cases, "save_ai_check", lambda *args, **kwargs: calls.append((args, kwargs)) or "ai_x")
+    assert qp.save_ai_result("img", result, "u1") == {"saved": "ai_x", "save_error": None}
+    assert calls == [(("img", {"status": "pass"}, {"model_name": "m"}), {"actor_uid": "u1"})]
+    error = ValidationError("AI 점검 결과 형식이 올바르지 않습니다.")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cases, "save_ai_check", fail)
+    assert qp.save_ai_result("img", result, "u1") == {"saved": None, "save_error": error}
+
+
+def test_saved_ai_badge_uses_same_words_as_result_and_marks_pending():
+    assert "AI 점검 전" in qp.saved_ai_badge(None)
+    assert "폐 잘림 없음" in qp.saved_ai_badge("pass") and "경고 없음" not in qp.saved_ai_badge("pass")
+    assert "확인 필요" in qp.saved_ai_badge("review") and "AI 점검 불가" in qp.saved_ai_badge("unavailable")
+    assert "<b>" not in qp.saved_ai_badge("<b>x</b>")
