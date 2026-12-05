@@ -154,8 +154,6 @@ def render() -> None:
         st.info("접수 담당자 또는 관리자만 영상을 등록할 수 있습니다.")
         return
 
-    st.warning("실제 환자정보가 담긴 파일은 올리지 마세요. 공개·비식별 데이터 또는 모의 영상만 사용합니다.")
-
     uploaded = st.file_uploader(
         "영상 파일 선택", type=["dcm", "png", "jpg", "jpeg"], key="register_upload",
         help="DICOM은 검사 정보를 자동으로 읽어 옵니다. 일반 영상은 아래에 직접 입력합니다.",
