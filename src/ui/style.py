@@ -287,6 +287,23 @@ def quality_badge(quality_status: str | None) -> str:
     return f'<span class="pacs-badge {color}">{label}</span>'
 
 
+# AI 촬영 점검 결과(latest_ai_status, C의 check_capture) → (화면 표시, 배지 색). 화질 점검·업무 상태와 다른 값이다 (§5 v2.10).
+AI_LABELS = {
+    None: ("AI 점검 전", "gray"),
+    "pass": ("경고 없음", "green"),
+    "review": ("확인 필요", "orange"),
+    "unavailable": ("AI 점검 불가", "gray"),
+}
+
+
+def ai_badge(ai_status: str | None) -> str:
+    """AI 촬영 점검 상태를 색 배지 HTML로 바꾼다. None은 아직 AI 점검 결과가 없는 케이스. 모르는 값이면 ValidationError."""
+    if ai_status not in AI_LABELS:
+        raise ValidationError(f"알 수 없는 AI 점검 상태입니다: {ai_status}")
+    label, color = AI_LABELS[ai_status]
+    return f'<span class="pacs-badge {color}">{label}</span>'
+
+
 def todo_placeholder(owner: str, description: str) -> None:
     """아직 구현되지 않은 탭에 표시하는 안내 (담당자가 구현하면서 지운다)."""
     st.info(f"🚧 구현 예정 ({owner} 담당): {description}")

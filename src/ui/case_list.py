@@ -25,8 +25,8 @@ WORK_GROUPS = {
     "전체": None,
 }
 REGISTER_ROLES = ("registrar", "admin")
-ROW_WIDTHS = [2.4, 1, 1.4, 1.1, 1.1, 0.9]
-ROW_TITLES = ["케이스", "검사 종류", "담당 검토자", "업무 상태", "자동 점검", ""]
+ROW_WIDTHS = [2.3, 0.9, 1.3, 1.0, 1.0, 1.1, 0.8]
+ROW_TITLES = ["케이스", "검사 종류", "담당 검토자", "업무 상태", "자동 점검", "AI 촬영 점검", ""]
 
 
 def _filter_by_work(cases: list[dict], group: str) -> list[dict]:
@@ -40,7 +40,7 @@ def _work_counts(cases: list[dict]) -> dict:
 
 
 def _row_cells(case: dict, names: dict) -> list[str]:
-    """§7 목록 필수 정보(케이스 ID·검사 종류·담당자·업무 상태·자동 점검 상태)를 줄 하나의 칸 HTML로.
+    """§7 목록 필수 정보(케이스 ID·검사 종류·담당자·업무 상태·자동 점검·AI 촬영 점검 상태)를 줄 하나의 칸 HTML로.
 
     Streamlit을 쓰지 않아 테스트에서 바로 부를 수 있다. 사용자 입력 값은 모두 HTML 이스케이프한다.
     """
@@ -54,6 +54,7 @@ def _row_cells(case: dict, names: dict) -> list[str]:
         who,
         style.status_badge(case["status"]),
         style.quality_badge(case.get("latest_quality_status")),
+        style.ai_badge(case.get("latest_ai_status")),  # v2.10, 예전 케이스는 필드가 없어 'AI 점검 전'
     ]
 
 
@@ -91,6 +92,7 @@ def _go_users() -> None:
 ALL = "전체"
 EXAM_OPTIONS = {ALL: ALL, "X-ray": "X-ray", "CT": "CT", "MRI": "MRI", "기타": "Other"}  # 화면 → 저장값 (§3.3)
 QUALITY_OPTIONS = {ALL: "any", "점검 전": None, "경고 없음": "pass", "확인 필요": "needs_check"}
+AI_OPTIONS = {ALL: "any", "AI 점검 전": None, "경고 없음": "pass", "확인 필요": "review", "AI 점검 불가": "unavailable"}
 UNASSIGNED = "배정 전"
 
 
@@ -107,8 +109,8 @@ def _case_options(cases: list[dict]) -> dict:
 
 
 def _apply_filters(cases: list[dict], *, case_id: str | None, exam: str, reviewer: str | None,
-                   quality: str) -> list[dict]:
-    """고르는 칸으로 거른다. reviewer는 uid, "" 이면 배정 전, None이면 전체. quality "any"면 전체."""
+                   quality: str, ai: str = "any") -> list[dict]:
+    """고르는 칸으로 거른다. reviewer는 uid, "" 이면 배정 전, None이면 전체. quality·ai가 "any"면 전체."""
     out = []
     for c in cases:
         if case_id and c["case_id"] != case_id:
@@ -118,6 +120,8 @@ def _apply_filters(cases: list[dict], *, case_id: str | None, exam: str, reviewe
         if reviewer is not None and (c.get("assigned_reviewer_uid") or "") != reviewer:
             continue
         if quality != "any" and c.get("latest_quality_status") != quality:
+            continue
+        if ai != "any" and c.get("latest_ai_status") != ai:
             continue
         out.append(c)
     return out
@@ -159,11 +163,12 @@ def render() -> None:
         while label in reviewer_options:
             label, n = f"{names.get(uid, uid)} ({n})", n + 1
         reviewer_options[label] = uid
-    case_col, exam_col, reviewer_col, quality_col = st.columns([2.2, 1, 1.2, 1.1])
+    case_col, exam_col, reviewer_col, quality_col, ai_col = st.columns([2.0, 0.9, 1.1, 1.0, 1.1])
     picked_case = case_col.selectbox("케이스", [ALL, *by_case], key="case_list_f_case")
     exam = EXAM_OPTIONS[exam_col.selectbox("검사 종류", list(EXAM_OPTIONS), key="case_list_f_exam")]
     picked_reviewer = reviewer_col.selectbox("담당 검토자", list(reviewer_options), key="case_list_f_reviewer")
     quality_label = quality_col.selectbox("자동 점검", list(QUALITY_OPTIONS), key="case_list_f_quality")
+    ai_label = ai_col.selectbox("AI 촬영 점검", list(AI_OPTIONS), key="case_list_f_ai")
 
     # 업무 구분: 칸 자체를 누르는 버튼 (건수 포함)
     group = st.session_state.get("case_list_group", "처리할 업무")
@@ -177,10 +182,11 @@ def render() -> None:
                    type="primary" if name == group else "secondary", on_click=_pick_group, args=(name,))
 
     cases = _filter_by_work(_apply_filters(filtered, case_id=None, exam=ALL, reviewer=None,
-                                           quality=QUALITY_OPTIONS[quality_label]), group)
+                                           quality=QUALITY_OPTIONS[quality_label], ai=AI_OPTIONS[ai_label]), group)
     with style.card():
         if not cases:
-            narrowed = picked_case != ALL or exam != ALL or picked_reviewer != ALL or quality_label != ALL
+            narrowed = (picked_case != ALL or exam != ALL or picked_reviewer != ALL or quality_label != ALL
+                        or ai_label != ALL)
             st.info(_empty_message(user.get("role"), "필터" if narrowed else "", group))
             return
         for col, title in zip(st.columns(ROW_WIDTHS), ROW_TITLES):

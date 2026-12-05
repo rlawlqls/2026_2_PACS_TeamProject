@@ -109,6 +109,9 @@ def _dev_cases() -> list[dict]:
         if saved:
             case["latest_check_id"] = saved["check_id"]
             case["latest_quality_status"] = saved["status"]
+        ai = _DEV_AI.get(case["image_id"])
+        case["latest_ai_check_id"] = ai["ai_check_id"] if ai else None
+        case["latest_ai_status"] = ai["status"] if ai else None
     return cases
 
 
@@ -367,6 +370,8 @@ def save_case(metadata: dict, image_bytes: bytes) -> tuple[str, str]:
         "updated_at": now,
         "latest_check_id": None,
         "latest_quality_status": None,
+        "latest_ai_check_id": None,   # v2.10: 등록 직후 AI 촬영 점검이 채운다
+        "latest_ai_status": None,
     }
     image_doc: models.ImageDoc = {
         "case_id": case_id,
@@ -740,26 +745,11 @@ def _validate_quality_result(result: dict) -> dict:
     }
 
 
-def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None) -> str:
-    """C의 result를 검증하고 Firestore quality_checks에 저장.
-    cases/{case_id}.latest_check_id, latest_quality_status도 동시 업데이트.
-    반환: check_id.
+def _case_for_check(image_id: str, actor_uid: str | None):
+    """점검 결과를 저장하기 전에 영상 → 케이스를 찾고, 사람이 저장하면 조회 범위(§6.1)를 확인한다. 반환 (db, case_id).
 
-    actor_uid가 None이면 등록 직후 시스템이 실행한 자동 점검으로 본다.
-    사람이 저장하면(actor_uid 있음) 로그인·활성 계정인지, 그 케이스를 볼 수 있는 사람인지(§6.1) 확인한다.
-    점검 결과 저장이 실패해도 원본 영상·케이스는 그대로 남는다 (§4 A와 C의 조율).
+    actor_uid=None은 등록 직후 시스템 자동 점검. save_quality_check·save_ai_check가 함께 쓴다.
     """
-    clean = _validate_quality_result(result)
-    check_id = _new_id("qc_")
-    if actor_uid is not None:
-        _check_actor_uid(actor_uid)
-
-    if is_dev_mode():
-        if not _dev_image_exists(image_id):
-            raise NotFoundError("영상을 찾을 수 없습니다.")
-        _DEV_QUALITY[image_id] = {"check_id": check_id, **clean}
-        return check_id
-
     # 역할을 먼저 확인한다: 비활성·미등록 계정에는 영상이 있는지조차 알려 주지 않는다 (load_case와 같은 순서).
     role = auth.get_user_role(actor_uid) if actor_uid is not None else None
     if not isinstance(image_id, str) or not image_id:
@@ -783,6 +773,30 @@ def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None
             raise NotFoundError("케이스를 찾을 수 없습니다.")
         if not _can_view_case(role, actor_uid, case):
             raise PermissionDeniedError("이 케이스의 점검 결과를 저장할 권한이 없습니다.")
+    return db, case_id
+
+
+def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None) -> str:
+    """C의 result를 검증하고 Firestore quality_checks에 저장.
+    cases/{case_id}.latest_check_id, latest_quality_status도 동시 업데이트.
+    반환: check_id.
+
+    actor_uid가 None이면 등록 직후 시스템이 실행한 자동 점검으로 본다.
+    사람이 저장하면(actor_uid 있음) 로그인·활성 계정인지, 그 케이스를 볼 수 있는 사람인지(§6.1) 확인한다.
+    점검 결과 저장이 실패해도 원본 영상·케이스는 그대로 남는다 (§4 A와 C의 조율).
+    """
+    clean = _validate_quality_result(result)
+    check_id = _new_id("qc_")
+    if actor_uid is not None:
+        _check_actor_uid(actor_uid)
+
+    if is_dev_mode():
+        if not _dev_image_exists(image_id):
+            raise NotFoundError("영상을 찾을 수 없습니다.")
+        _DEV_QUALITY[image_id] = {"check_id": check_id, **clean}
+        return check_id
+
+    db, case_id = _case_for_check(image_id, actor_uid)
 
     now = _server_timestamp()
     check_doc: models.QualityCheckDoc = {
@@ -808,12 +822,106 @@ def save_quality_check(image_id: str, result: dict, actor_uid: str | None = None
 
 
 # ---------------------------------------------------------------------------
+# AI 촬영 점검 결과 저장 (계약 v2.10 §4·§5, 이슈 #103)
+# ---------------------------------------------------------------------------
+
+AI_STATUSES = ("pass", "review", "unavailable")   # C의 check_capture 상태 (§4 C)
+AI_SIDES = ("top", "bottom", "left", "right")
+_DEV_AI: dict[str, dict] = {}   # 개발 모드: image_id → 최신 AI 점검 결과
+
+
+def _plain(value):
+    """Firestore에 넣을 수 있는 단순 값만 남긴다 (numpy 숫자 → float, 그 밖의 객체는 문자열)."""
+    if isinstance(value, (bool, str)) or value is None:
+        return value
+    if isinstance(value, (int, float, np.number)):
+        number = float(value) if not isinstance(value, int) else value
+        return None if number != number else number  # NaN은 저장하지 않는다
+    return str(value)
+
+
+def _validate_ai_result(capture: dict, model: dict) -> dict:
+    """C의 check_capture 결과와 모델 정보를 검사하고 저장할 사본을 만든다. 마스크는 받지도 저장하지도 않는다."""
+    if not isinstance(capture, dict):
+        raise ValidationError("AI 점검 결과 형식이 올바르지 않습니다.")
+    status = capture.get("status")
+    if status not in AI_STATUSES:
+        raise ValidationError("AI 점검 결과의 status는 pass, review, unavailable 중 하나여야 합니다.")
+    reasons = capture.get("reasons", [])
+    if not isinstance(reasons, list) or not all(isinstance(r, str) for r in reasons):
+        raise ValidationError("AI 점검 사유(reasons)는 문장 목록이어야 합니다.")
+    sides = capture.get("clipped_sides", [])
+    if not isinstance(sides, list) or any(side not in AI_SIDES for side in sides):
+        raise ValidationError("잘린 방향(clipped_sides)에 알 수 없는 값이 있습니다.")
+    if status == "review" and not sides:
+        raise ValidationError("확인 필요(review)이면 잘린 방향이 있어야 합니다.")
+    touch = capture.get("border_touch", {})
+    if not isinstance(touch, dict) or any(key not in AI_SIDES for key in touch):
+        raise ValidationError("경계 접촉 비율(border_touch) 형식이 올바르지 않습니다.")
+    try:
+        clean_touch = {key: float(value) for key, value in touch.items()}
+    except (TypeError, ValueError) as err:
+        raise ValidationError("경계 접촉 비율은 숫자여야 합니다.") from err
+    if not isinstance(model, dict) or not model:
+        raise ValidationError("AI 모델 정보(model)가 있어야 합니다.")
+    return {
+        "status": status,
+        "reasons": list(reasons),
+        "clipped_sides": list(sides),
+        "border_touch": clean_touch,
+        "model": {str(key): _plain(value) for key, value in model.items()},
+    }
+
+
+def save_ai_check(image_id: str, capture: dict, model: dict, actor_uid: str | None = None) -> str:
+    """AI 촬영 점검 결과를 Firestore ai_checks에 저장한다 (§4 v2.10).
+
+    capture: C의 check_capture() 반환값, model: segment_chest() 반환값의 'model'. 마스크는 저장하지 않는다.
+    cases/{case_id}.latest_ai_check_id, latest_ai_status도 한 번에 업데이트한다.
+    형식이 틀리면 ValidationError, 없는 영상 NotFoundError, 저장 실패 StorageError.
+    actor_uid=None은 등록 직후 시스템 자동 점검, 사람이 저장하면 조회 범위(§6.1)를 확인한다 (save_quality_check와 같음).
+    반환: ai_check_id ("ai_" + uuid4().hex).
+    """
+    clean = _validate_ai_result(capture, model)
+    ai_check_id = _new_id("ai_")
+    if actor_uid is not None:
+        _check_actor_uid(actor_uid)
+
+    if is_dev_mode():
+        if not _dev_image_exists(image_id):
+            raise NotFoundError("영상을 찾을 수 없습니다.")
+        _DEV_AI[image_id] = {"ai_check_id": ai_check_id, **clean}
+        return ai_check_id
+
+    db, case_id = _case_for_check(image_id, actor_uid)
+    now = _server_timestamp()
+    try:
+        batch = db.batch()
+        batch.set(db.collection("ai_checks").document(ai_check_id), {
+            "case_id": case_id,
+            "image_id": image_id,
+            **clean,
+            "actor_uid": actor_uid,
+            "created_at": now,
+        })
+        batch.update(db.collection("cases").document(case_id), {
+            "latest_ai_check_id": ai_check_id,
+            "latest_ai_status": clean["status"],
+            "updated_at": now,
+        })
+        batch.commit()
+    except Exception as err:
+        raise StorageError("AI 점검 결과를 저장하지 못했습니다. 등록된 영상은 그대로 있습니다.") from err
+    return ai_check_id
+
+
+# ---------------------------------------------------------------------------
 # 케이스 삭제 (계약 v2.7 §4·§5·§6.1, 이슈 #83)
 # ---------------------------------------------------------------------------
 
 DELETE_ROLES = ("registrar", "admin")
 #: 케이스에 딸린 문서 (컬렉션). 모두 case_id 필드를 가진다 (§5). 접수 상태에는 D의 이력·메모·리포트가 없다.
-CASE_CHILD_COLLECTIONS = ("images", "quality_checks", "processing_runs")
+CASE_CHILD_COLLECTIONS = ("images", "quality_checks", "ai_checks", "processing_runs")  # ai_checks: v2.10
 
 
 def _dev_delete_case(case_id: str, actor_uid: str) -> None:
@@ -831,6 +939,7 @@ def _dev_delete_case(case_id: str, actor_uid: str) -> None:
     _DEV_REGISTERED_CASES.remove(case)
     _DEV_REGISTERED_IMAGES.pop(image_id, None)
     _DEV_QUALITY.pop(image_id, None)
+    _DEV_AI.pop(image_id, None)
     for run in [r for r in _DEV_RUNS if r["source_image_id"] == image_id]:
         _DEV_RUNS.remove(run)
         _DEV_REGISTERED_IMAGES.pop(run["result_image_id"], None)

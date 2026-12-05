@@ -838,3 +838,84 @@ def test_dev_mode_blocks_same_file(dev_env, samples):
     save_case(_meta(uid=DEV_USER["uid"]), data)
     with pytest.raises(ValidationError, match="이미 등록된 영상"):
         save_case(_meta(uid=DEV_USER["uid"]), data)
+
+
+# --- AI 촬영 점검 결과 저장 (계약 v2.10 §4·§5, #103) ---------------------------------
+
+AI_MODEL = {"model_name": "chestx-det-pspnet", "segment_version": "1.0.0", "threshold": np.float64(0.5)}
+
+
+def _capture(**override):
+    capture = {"status": "review", "reasons": ["폐가 영상 아래쪽에서 잘렸을 수 있습니다."],
+               "clipped_sides": ["bottom"], "border_touch": {"top": 0.0, "bottom": np.float64(0.41)}}
+    capture.update(override)
+    return capture
+
+
+def test_save_ai_check_stores_result_and_updates_case(env, samples):
+    db, _ = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    assert db.data["cases"][case_id]["latest_ai_status"] is None  # 등록 직후는 점검 전
+
+    ai_id = cases.save_ai_check(image_id, _capture(), AI_MODEL)
+    doc = db.data["ai_checks"][ai_id]
+    assert ai_id.startswith("ai_") and doc["case_id"] == case_id and doc["image_id"] == image_id
+    assert doc["status"] == "review" and doc["clipped_sides"] == ["bottom"] and doc["actor_uid"] is None
+    assert doc["border_touch"]["bottom"] == 0.41 and type(doc["model"]["threshold"]) is float  # numpy → float
+    assert "masks" not in doc
+    case = db.data["cases"][case_id]
+    assert case["latest_ai_check_id"] == ai_id and case["latest_ai_status"] == "review"
+
+    second = cases.save_ai_check(image_id, _capture(status="pass", reasons=[], clipped_sides=[]), AI_MODEL,
+                                 actor_uid=REGISTRAR)  # 사람이 다시 실행해 저장
+    assert db.data["cases"][case_id]["latest_ai_status"] == "pass" and len(db.data["ai_checks"]) == 2
+    assert load_case(case_id, actor_uid=REGISTRAR)["latest_ai_status"] == "pass"
+    assert second != ai_id
+
+
+@pytest.mark.parametrize("capture, model", [
+    (_capture(status="needs_check"), AI_MODEL),           # 화질 점검 값과 섞지 않는다
+    (_capture(clipped_sides=["middle"]), AI_MODEL),
+    (_capture(clipped_sides=[]), AI_MODEL),               # review인데 잘린 방향 없음
+    (_capture(reasons="잘림"), AI_MODEL),
+    (_capture(border_touch={"bottom": "많이"}), AI_MODEL),
+    (_capture(), {}),                                     # 모델 정보 없음
+    ("review", AI_MODEL),
+], ids=["status", "side", "review_without_side", "reasons", "touch", "no_model", "not_dict"])
+def test_save_ai_check_rejects_bad_result(env, samples, capture, model):
+    db, _ = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(ValidationError):
+        cases.save_ai_check(image_id, capture, model)
+    assert not db.data.get("ai_checks") and db.data["cases"][case_id]["latest_ai_status"] is None
+
+
+def test_save_ai_check_scope_and_errors(env, samples):
+    db, _ = env
+    _, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    with pytest.raises(PermissionDeniedError):
+        cases.save_ai_check(image_id, _capture(), AI_MODEL, actor_uid="uid_other_registrar")  # 남의 케이스
+    with pytest.raises(PermissionDeniedError):
+        cases.save_ai_check(image_id, _capture(), AI_MODEL, actor_uid="")
+    with pytest.raises(NotFoundError):
+        cases.save_ai_check("img_nope", _capture(), AI_MODEL)
+    db.fail_commit = True
+    with pytest.raises(StorageError):
+        cases.save_ai_check(image_id, _capture(), AI_MODEL)
+
+
+def test_delete_case_also_removes_ai_checks(env, samples):
+    db, _ = env
+    case_id, image_id = save_case(_meta(), _png_bytes(samples["normal"]))
+    cases.save_ai_check(image_id, _capture(), AI_MODEL)
+    cases.delete_case(case_id, actor_uid=REGISTRAR)
+    assert not any(d["case_id"] == case_id for d in db.data["ai_checks"].values())
+
+
+def test_dev_mode_ai_check_shows_in_list(dev_env, samples, monkeypatch):
+    monkeypatch.setattr(cases, "_DEV_AI", {})
+    cases.save_ai_check("img_dev_normal", _capture(status="pass", reasons=[], clipped_sides=[]), AI_MODEL)
+    case = next(c for c in search_cases(actor_uid=DEV_UID) if c["image_id"] == "img_dev_normal")
+    assert case["latest_ai_status"] == "pass"
+    other = next(c for c in search_cases(actor_uid=DEV_UID) if c["image_id"] == "img_dev_dark")
+    assert other["latest_ai_status"] is None
