@@ -413,7 +413,7 @@ def test_panel_with_large_lidc_image_has_no_small_image_note(monkeypatch):
     assert check_quality(gray, DEFAULT_THRESHOLDS)["status"] == "pass"
     assert "팀 기준상 경고 없음 (의학적 판정 아님)" in texts(at.success)
     assert any(f"{gray.shape[1]}×{gray.shape[0]}px" in c for c in texts(at.caption))
-    assert max(at.session_state["quality_cache"]["thumbnail"].shape) == 320
+    assert max(at.session_state["quality_cache"]["thumbnail"].shape) == qp._THUMBNAIL_SIDE
 
 
 # --- 기준값 근거·오탐·미탐 재현 스크립트 (#63) -----------------------------------
