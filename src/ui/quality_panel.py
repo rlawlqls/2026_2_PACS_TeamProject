@@ -77,7 +77,39 @@ SMALL_IMAGE_NOTE = (
     "작은 영상은 약한 흐림을 놓칠 수 있습니다 (정상 영상을 흐림으로 잘못 판정한 경우는 확인되지 않았습니다)."
 )
 
-_THUMBNAIL_SIDE = 320  # 화면에 띄우는 미리보기 긴 변 (점검은 원래 크기로 한다)
+#: 미리보기 영상의 긴 변 (점검은 원래 크기로 한다). 전체화면(⛶)은 영상을 이 크기까지만 키우므로,
+#: 320이면 화면 한쪽에 작게 보였다.
+_THUMBNAIL_SIDE = 1024
+#: 영상 칸의 너비(px). 영상은 이 칸에 칸 너비로 그린다. 칸 너비를 px로 고정하므로 브라우저에서 화면을
+#: 축소·확대하면 영상도 글자와 같은 비율로 커지고 작아진다 (칸을 창 너비의 비율로 두면 영상만 그대로였다).
+#: st.image에 너비를 숫자로 주지 않는 이유: Streamlit이 영상 자체를 그 크기로 줄여 보내서 전체화면에서도 작게 보인다.
+_PREVIEW_WIDTH = 400
+#: 영상 칸과 설명 칸의 너비 비율. 아래 LAYOUT_CSS가 영상 칸을 영상 너비에 맞추므로, 이 비율은
+#: 그 CSS를 지원하지 않는 브라우저에서만 쓰인다.
+_IMAGE_INFO_COLUMNS = [2, 5]
+#: 영상 칸 표시. 이 표시가 든 칸만 LAYOUT_CSS가 영상 너비로 고정한다 (표시 자체는 화면에 보이지 않는다).
+_IMAGE_COLUMN_MARK = '<span class="pacs-quality-image-col"></span>'
+#: 화면 배치 CSS (자동 점검 탭의 표시가 든 영상 칸에만 적용)
+#: 1. 영상 칸을 영상 너비로 고정한다: 영상이 왼쪽에 고정 크기로 있어도 설명이 바로 옆에서 시작한다.
+#:    좁은 화면(640px 이하)에서는 Streamlit이 칸을 위아래로 쌓으므로 넓은 화면에서만 적용한다.
+#: 2. 전체화면(⛶)에서 영상을 화면 가운데에 둔다. Streamlit은 전체화면 영상을 왼쪽에 붙여 그린다.
+#:    전체화면일 때만 적용되도록 "전체화면 닫기" 버튼이 있는 틀로 한정했고, 표시가 든 영상 칸 안의
+#:    영상에만 건다 (영상 뷰어 등 다른 화면의 전체화면은 건드리지 않는다).
+LAYOUT_CSS = (
+    "<style>"
+    "@media (min-width: 641px) {"
+    ' div[data-testid="column"]:has(span.pacs-quality-image-col)'
+    f" {{ flex: 0 0 {_PREVIEW_WIDTH}px !important; width: {_PREVIEW_WIDTH}px !important;"
+    " min-width: 0 !important; }"
+    # 나머지 칸은 남는 너비를 나눠 갖는다. 원래 비율(%)을 그대로 두면 합이 줄 너비를 넘어 칸이 아래로 내려간다.
+    ' div[data-testid="stHorizontalBlock"]:has(> div[data-testid="column"] span.pacs-quality-image-col)'
+    ' > div[data-testid="column"]:not(:has(span.pacs-quality-image-col))'
+    " { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; } }"
+    ' div[data-testid="element-container"]:has(span.pacs-quality-image-col) { display: none; }'
+    ' div[data-testid="column"]:has(span.pacs-quality-image-col)'
+    ' [data-testid="stFullScreenFrame"]:has(button[title="Exit fullscreen"]) > div { justify-content: center; }'
+    "</style>"
+)
 
 # --- AI 촬영 점검 (분할 모델) ---------------------------------------------------
 
@@ -113,8 +145,7 @@ AI_LIMITATION_NOTES = (
     "'폐 잘림 없음'은 폐가 영상 경계에 닿지 않았다는 뜻일 뿐, 영상이 좋다거나 진단할 수 있다는 판정이 아닙니다.",
 )
 
-_AI_OVERLAY_SIDE = 640   # 윤곽선을 그린 영상의 긴 변 (세션에 두는 크기)
-_AI_DISPLAY_WIDTH = 480  # 화면에 보여 주는 너비. 넓은 화면에서 칸 너비만큼 늘어나 흐려지지 않게 고정한다
+_AI_OVERLAY_SIDE = 1024  # 윤곽선을 그린 영상의 긴 변 (세션에 두는 크기. 전체화면에서는 이 크기까지 커진다)
 
 
 def status_badge(status: str | None) -> str:
@@ -277,7 +308,7 @@ def _current_check(image_id: str) -> dict:
     Streamlit은 버튼을 누를 때마다 모든 탭을 다시 그리므로, 매번 영상을 내려받지 않도록
     `quality_cache`에 저장한다. 영상이나 기준 버전이 바뀌면 캐시를 버린다 (§7).
     """
-    key = (image_id, DEFAULT_THRESHOLDS.get("version"), CHECKER_VERSION)
+    key = (image_id, DEFAULT_THRESHOLDS.get("version"), CHECKER_VERSION, _THUMBNAIL_SIDE)   # 미리보기 크기가 바뀌면 다시 만든다
     cache = st.session_state.get("quality_cache")
     if cache and cache["key"] == key:
         return cache
@@ -334,10 +365,12 @@ def render() -> None:
     if save_error:
         style.show_app_error(save_error)
 
-    left, right = st.columns([1, 2])
-    with left:
+    st.markdown(LAYOUT_CSS, unsafe_allow_html=True)
+    picture, info = st.columns(_IMAGE_INFO_COLUMNS, gap="large")
+    with picture:
+        st.markdown(_IMAGE_COLUMN_MARK, unsafe_allow_html=True)
         st.image(check["thumbnail"], caption="점검한 표시용 영상 (미리보기)", use_column_width=True)
-    with right:
+    with info:
         st.markdown(
             f'**{html.escape(str(case.get("case_label", case_id)))}** · '
             f'저장된 최근 점검 {status_badge(case.get("latest_quality_status"))} · '
@@ -381,7 +414,7 @@ def _render_ai(image_id: str) -> None:
         st.info(AI_NOT_INSTALLED)
         return
 
-    key = (image_id, segment.SEGMENT_VERSION)
+    key = (image_id, segment.SEGMENT_VERSION, _AI_OVERLAY_SIDE)
     cache = st.session_state.get("quality_ai_cache")
     if cache and cache["key"] != key:      # 다른 영상을 고르면 이전 AI 결과는 버린다 (§7)
         cache = None
@@ -400,11 +433,12 @@ def _render_ai(image_id: str) -> None:
         return
 
     capture = cache["capture"]
-    left, right = st.columns([2, 3])
-    with left:
-        st.image(cache["overlay"], caption="AI가 찾은 폐·심장 윤곽선", width=_AI_DISPLAY_WIDTH)
+    picture, info = st.columns(_IMAGE_INFO_COLUMNS, gap="large")
+    with picture:
+        st.markdown(_IMAGE_COLUMN_MARK, unsafe_allow_html=True)
+        st.image(cache["overlay"], caption="AI가 찾은 폐·심장 윤곽선", use_column_width=True)
         st.caption(AI_COLOR_NOTE)
-    with right:
+    with info:
         st.markdown(f'AI 촬영 점검 결과 {ai_status_badge(capture["status"])}', unsafe_allow_html=True)
         if capture["status"] == segment.CAPTURE_PASS:
             st.success("폐가 영상 경계에 닿지 않았습니다 (의학적 판정 아님).")
