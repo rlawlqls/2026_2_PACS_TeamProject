@@ -364,6 +364,14 @@ def test_heldout_labels_cover_114_images_without_overlap(heldout):
     assert heldout.kind_of("LIDC-IDRI-0013/00000001.dcm") == "frontal"     # 목록에 없으면 정면
 
 
+def test_heldout_pick_series_skips_development_patients_and_repeats(heldout):
+    series = [{"PatientID": p, "SeriesInstanceUID": str(i)} for i, p in enumerate(["A", "B", "B", "C", "D", "E"])]
+    picked = heldout.pick_heldout_series(series, dev_patients={"A", "D"}, count=2)
+    assert [(s["PatientID"], s["SeriesInstanceUID"]) for s in picked] == [("B", "1"), ("C", "3")]
+    assert [s["PatientID"] for s in heldout.pick_heldout_series(series, {"A"}, 10)] == ["B", "C", "D", "E"]
+    assert heldout.pick_heldout_series([], set(), 5) == []
+
+
 def test_heldout_montgomery_files_need_image_and_all_three_masks(heldout, fake_model, tmp_path):
     gray = _samples()["normal"]
     masks = segment.segment_chest(gray)["masks"]
