@@ -307,3 +307,152 @@ def test_model_capture_check_flags_cropped_lung(frontal):
 @needs_model
 def test_model_capture_check_is_unavailable_on_lateral_image():
     assert segment.check_capture(segment.segment_chest(lidc_gray(LATERAL_INDEX)))["status"] == "unavailable"
+
+
+# ---------------------------------------------------------------------------
+# 새 영상 검증 실험의 준비·집계 함수 (docs/experiments/heldout_validation_experiment.py, #97)
+# 실제 자료(검증용 LIDC, Montgomery)와 모델 없이, 합성 샘플과 가짜 모델로 계산 과정만 확인한다.
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def heldout():
+    path = Path(__file__).resolve().parents[1] / "docs" / "experiments" / "heldout_validation_experiment.py"
+    spec = importlib.util.spec_from_file_location("heldout_validation_experiment", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _samples() -> dict:
+    from sample_data.generate_samples import make_samples
+    return make_samples(seed=0)
+
+
+def _write_montgomery(base: Path, name: str, gray: np.ndarray, masks: dict) -> None:
+    """Montgomery와 같은 폴더 구조로 영상 1장과 정답 3종을 쓴다. leftMask는 영상의 왼쪽(환자의 오른쪽 폐)이다."""
+    import cv2
+    folders = {"CXR_png": gray, "ManualMask/leftMask": masks["Right Lung"], "ManualMask/rightMask": masks["Left Lung"],
+               "heart_physionet/v1/mgmy_masks": masks["Heart"]}
+    for folder, image in folders.items():
+        (base / folder).mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(base / folder / name), image if image.dtype == np.uint8 else image.astype(np.uint8) * 255)
+
+
+def test_heldout_wilson_interval_is_not_zero_width_for_zero_count(heldout):
+    assert heldout.wilson(0, 0) == [0.0, 0.0]
+    low, high = heldout.wilson(0, 114)
+    assert low == 0.0 and 0.02 < high < 0.05          # 0건이어도 위쪽 한계는 0이 아니다
+    low, high = heldout.wilson(114, 114)
+    assert 0.95 < low < 1.0 and high == 1.0
+
+
+def test_heldout_iou(heldout):
+    a = np.zeros((4, 4), bool)
+    a[:2] = True
+    b = np.zeros((4, 4), bool)
+    b[1:3] = True
+    assert heldout.iou(a, a) == 1.0 and heldout.iou(a, ~a) == 0.0
+    assert heldout.iou(a, b) == pytest.approx(1 / 3)
+    assert heldout.iou(np.zeros((4, 4), bool), np.zeros((4, 4), bool)) == 1.0
+
+
+def test_heldout_labels_cover_114_images_without_overlap(heldout):
+    labels = heldout.CONFIG["labels"]
+    assert {kind: len(names) for kind, names in labels.items()} == {"lateral": 41, "bone": 11, "soft": 11}
+    listed = [name for names in labels.values() for name in names]
+    assert len(listed) == len(set(listed))
+    assert heldout.kind_of(labels["bone"][0]) == "bone" and heldout.kind_of(labels["soft"][0]) == "soft"
+    assert heldout.kind_of("LIDC-IDRI-0013/00000001.dcm") == "frontal"     # 목록에 없으면 정면
+
+
+def test_heldout_montgomery_files_need_image_and_all_three_masks(heldout, fake_model, tmp_path):
+    gray = _samples()["normal"]
+    masks = segment.segment_chest(gray)["masks"]
+    _write_montgomery(tmp_path, "MCUCXR_0001_0.png", gray, masks)
+    _write_montgomery(tmp_path, "MCUCXR_0002_1.png", gray, masks)
+    _write_montgomery(tmp_path, "MCUCXR_0003_0.png", gray, masks)
+    (tmp_path / "heart_physionet/v1/mgmy_masks/MCUCXR_0003_0.png").unlink()   # 심장 정답이 없는 영상은 뺀다
+    files = heldout.montgomery_files(tmp_path)
+    assert [row["name"] for row in files] == ["MCUCXR_0001_0.png", "MCUCXR_0002_1.png"]
+    assert [row["abnormal"] for row in files] == [False, True]               # 파일 이름 끝 _1이 이상 소견
+    assert len(heldout.montgomery_files(tmp_path, limit=1)) == 1
+    assert heldout.montgomery_files(tmp_path / "missing") == []
+
+
+def test_heldout_read_mask_resizes_to_image_shape(heldout, tmp_path):
+    import cv2
+    mask = np.zeros((40, 60), np.uint8)
+    mask[10:30, 20:40] = 255
+    cv2.imwrite(str(tmp_path / "m.png"), mask)
+    same = heldout.read_mask(tmp_path / "m.png", (40, 60))
+    assert same.dtype == bool and same.sum() == 400
+    bigger = heldout.read_mask(tmp_path / "m.png", (80, 120))
+    assert bigger.shape == (80, 120) and bigger.sum() == 1600
+
+
+def test_heldout_quality_counts_false_positives_and_blur_detection(heldout):
+    samples = _samples()
+    images = [("p1/a.dcm", "p1", "frontal", samples["normal"]), ("p1/b.dcm", "p1", "lateral", samples["blur"]),
+              ("p2/a.dcm", "p2", "frontal", samples["normal"])]
+    result = heldout.h1_quality_heldout(iter(images))
+    assert result["images"] == 3 and result["patients"] == 2
+    wrong = result["original_false_positive"]
+    assert wrong["count"] == 1 and wrong["of"] == 3 and wrong["by_reason"] == {"possibly_blurry": 1}
+    assert wrong["patients_with_any"] == 1 and wrong["flagged"][0]["name"] == "p1/b.dcm"
+    assert wrong["by_kind"] == {"frontal": {"n": 2, "flagged": 0}, "lateral": {"n": 1, "flagged": 1}}
+    assert result["blur_detected"]["3.0"]["count"] == 3                       # 화면 기준 3px 흐림은 모두 잡는다
+    assert set(result["degradations"]) == set(heldout.CONFIG["degradations"])
+
+
+def test_heldout_ai_counts_by_kind_and_sends_low_confidence_to_unavailable(heldout, fake_model, monkeypatch):
+    gray = _samples()["normal"]
+    with_heart, without_heart = fake_probs(), fake_probs(heart=False)
+
+    def predict(image):                      # 영상 종류를 밝기 평균으로 구분해 심장이 없는 결과를 돌려준다
+        return NAMES, (without_heart if image.mean() > 200 else with_heart)
+
+    monkeypatch.setattr(segment, "_predict", predict)
+    images = [("p1/a.dcm", "p1", "frontal", gray), ("p1/b.dcm", "p1", "lateral", np.full_like(gray, 255)),
+              ("p2/a.dcm", "p2", "soft", gray)]
+    result = heldout.h2_ai_heldout(iter(images), skip_clipping=True)
+    assert result["by_kind"]["frontal"]["confidence_ok"] == 1 and result["by_kind"]["lateral"]["confidence_ok"] == 0
+    assert result["frontal_group_found"]["count"] == 2 and result["frontal_group_found"]["of"] == 2
+    assert result["other_group_sent_to_unavailable"]["count"] == 1 and result["unexpected"] == []
+    assert result["clipping"] is None and result["original_capture_false_positive"]["count"] == 0
+
+
+def test_heldout_ai_clipping_table_has_four_sides_per_frontal_image(heldout, fake_model):
+    result = heldout.h2_ai_heldout(iter([("p1/a.dcm", "p1", "frontal", _samples()["normal"])]), skip_clipping=False)
+    clipping = result["clipping"]
+    assert clipping["n_images"] == 1 and clipping["control_false_positive"]["of"] == 4
+    for level in heldout.CONFIG["clip_levels"]:
+        row = clipping["by_level"][str(level)]
+        assert row["hit"]["of"] == 4 and row["hit"]["count"] + row["unavailable"] + row["passed"] <= 4
+
+
+def test_heldout_accuracy_compares_with_truth_masks_and_true_clipping(heldout, fake_model, tmp_path):
+    gray = _samples()["normal"]
+    masks = segment.segment_chest(gray)["masks"]
+    _write_montgomery(tmp_path, "MCUCXR_0001_0.png", gray, masks)            # 정답 = 예측
+    clipped = {name: mask.copy() for name, mask in masks.items()}
+    clipped["Right Lung"][-40:, 40:115] = True                               # 정답 폐가 영상 아래쪽 경계에 닿는다
+    _write_montgomery(tmp_path, "MCUCXR_0002_1.png", gray, clipped)
+
+    result = heldout.h3_external_accuracy(heldout.montgomery_files(tmp_path))
+    assert result["images"] == 2 and result["normal"]["n"] == 1 and result["abnormal"]["n"] == 1
+    assert result["normal"]["dice_lungs"]["mean"] == 1.0 and result["normal"]["dice_heart"]["mean"] == 1.0
+    assert result["abnormal"]["dice_lungs"]["mean"] < 1.0
+    assert result["dice_swapped_mean"] == 0.0                                # 좌우를 바꿔 짝지으면 겹치지 않는다
+    truth = result["clipping_vs_truth"]
+    assert truth["images_truly_clipped"] == 1 and truth["images_flagged"] == 0 and truth["side_missed"] == 1
+    assert truth["missed"][0]["name"] == "MCUCXR_0002_1.png" and truth["missed"][0]["truth_clipped"] == ["bottom"]
+    assert truth["images_not_clipped_but_flagged"] == 0
+
+
+def test_heldout_main_writes_json_even_when_data_is_missing(heldout, tmp_path, monkeypatch, capsys):
+    for key in ("heldout_dir", "montgomery_dir"):
+        monkeypatch.setitem(heldout.CONFIG, key, str(tmp_path / "missing"))
+    monkeypatch.setitem(heldout.CONFIG, "out_dir", str(tmp_path / "out"))
+    path = heldout.main(["--skip-ai"])
+    saved = json.loads(path.read_text())
+    assert "h1_heldout" not in saved and "h3_external" not in saved and saved["config"]["checker_version"]
+    assert "저장:" in capsys.readouterr().out
