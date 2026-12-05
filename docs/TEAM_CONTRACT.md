@@ -1,9 +1,10 @@
-# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.8
+# 영상 품질 자동 점검 — 팀 공통 개발 규약 v2.9
 
 > **목적:** A·B·C·D가 다른 파일에서 동시에 개발해도, 마지막에 `app.py`에서 곧바로 연결되도록 **함수 계약(API), 데이터 구조, 화면·권한·업무 상태, 저장, 검증, Git 규칙**을 고정한다.  
 > **적용 대상:** 초급프로젝트 PBL 교육용 웹 PACS / 팀 4명 / Python + Streamlit + Firebase Authentication + Cloud Firestore + JCloud  
-> **문서 상태:** **v2.8 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
+> **문서 상태:** **v2.9 확정안**. 과제 지시서에 적힌 내용은 `[과제 필수]`, 기획안에 적힌 내용은 `[기획안]`, 본 문서에서 인터페이스 충돌을 막기 위해 새로 정한 세부사항은 `[팀 합의안]`으로 구분한다. **코딩 시작 전에 네 명 모두 이 문서를 읽고 킥오프 이슈에 동의 댓글을 남긴다.**  
 > **Git 규칙:** 브랜치·커밋·이슈·PR·리뷰 규칙은 [`docs/GIT_RULES.md`](GIT_RULES.md)가 최상위 규칙이다. 이 문서와 다르면 GIT_RULES를 따른다.  
+> **v2.9 변경 요약:** **AI 모델 추가** (교수님 12/1 공지: 분류·검출·분할 중 하나를 AI 모델로 풀고, 웹에서 "영상 입력 → AI 모델 추론 → 결과 표시"). 문제 유형은 **분할**, 모델은 공개 사전학습 모델 TorchXRayVision `chestx_det.PSPNet`(추가 학습 없음). 분할 결과로 **폐가 영상 밖으로 잘렸는지** 점검한다 (AI 촬영 점검). (1) C 파일 `src/ai/segment.py`·`src/ui/batch_check.py`와 테스트 2개 추가 (§2). (2) C 함수 `is_available`·`segment_chest`·`check_capture`·`draw_overlay` 추가 (§4). (3) 새 화면 **영상 일괄 점검**(`nav_screen="batch"`, 등록 담당자·관리자), 자동 점검 탭에 AI 촬영 점검 구역 (§6.1, §7). (4) `torch`·`torchvision`·`torchxrayvision` 추가, CPU용 설치 주소 한 줄 (§12), 배포 용량 (§11.2). **기존 함수 시그니처와 Firestore 스키마는 바뀌지 않는다** — AI 결과는 저장하지 않고 화면에서만 보여 준다. 라이브러리를 설치하지 않은 환경에서도 앱과 기존 테스트는 그대로 동작한다.  
 > **v2.8 변경 요약:** **계정은 관리자가 만든다** (가입 신청 방식 대체, 실제 병원처럼 전산 담당이 계정·권한을 준다). 실제로 써 보니 가입 신청 때 비밀번호를 잘못 넣으면(한글 입력 등) 되돌릴 방법이 없었다. A 함수 `request_signup` 삭제, `create_user`·`reset_password`(비밀번호 분실 시 같은 UID로 임시 비밀번호)·`delete_user`(업무 기록 없는 계정만)·`change_password` 추가, `login` 반환에 `must_change_password`, `set_user_access`의 role은 None 불가 (§4). `users`에서 승인 대기 상태를 빼고 `must_change_password` 추가 (§5). 권한표·화면표·계정 생성 방법 (§6.1, §7, §10.2). 첫 로그인(임시 비밀번호)에는 비밀번호 변경 화면만 보인다. **B·C·D 함수와 탭 코드는 바뀌지 않는다.**  
 > **v2.7 변경 요약:** 2차 회의(11/29) 결정과 새 화면 흐름(#74) 반영. (1) **화면 흐름** — 탭 나열 대신 케이스 목록 → 케이스 화면 → 작업 화면(뷰어·자동 점검·검토 탭). A 화면 파일 `ui/case_view.py`·`ui/case_work.py` 추가 (§1, §2, §7). (2) **등록 담당자 범위** — 본인 등록 건의 작업 화면에서 **영상 뷰어 탭만** 보인다 (§6.1, §7). (3) **중복 등록 방지** — 같은 파일(SHA-256)이 이미 등록돼 있으면 `save_case`가 `ValidationError`, `images.file_hash` 추가 (§4, §5). (4) **케이스 삭제** — A 함수 `delete_case` 추가, **접수(`registered`) 상태만** 등록자 본인·admin이 삭제 (§4, §5, §6.1). **B·C·D 함수 시그니처와 탭 코드는 바뀌지 않는다** — 접수 상태에는 D의 이력·메모·리포트가 없으므로 삭제가 D 데이터를 지우지 않는다.  
 > **v2.6 변경 요약:** **가입 신청 → 관리자 승인** 추가 (이슈 #38, A·B·D 동의). 직원이 로그인 화면에서 가입을 신청하면 승인 대기(`role` 없음·`active` false) 계정이 생기고, 관리자가 새 **사용자 관리** 탭에서 역할을 정해 승인한다. A 함수 `request_signup`·`list_users`·`set_user_access` 추가 (§4), `users`에 `email` 필드·승인 대기 상태 (§5), 권한표 (§6.1), 화면표·세션 키 (§7), 파일 (§2), 계정 생성 방법 (§10.2). **기존 함수 시그니처와 B·C·D 코드는 바뀌지 않는다** — 승인 대기 계정은 `get_user_role`이 지금처럼 거절한다.  
@@ -27,6 +28,7 @@
 | 원본 보관 | 원본 파일 절대 덮어쓰기 금지 `[과제 필수]` | 변경 불가 |
 | 필수 영상처리 3종 | B: CLAHE / C: Gaussian / D: Median `[팀 합의안]` | 확정 |
 | 화질 특화 기능 | C가 밝기·대비·흐림 점수 계산, A 등록 시 실행, C의 자동 점검 탭에서 결과 표시, D 재검토로 연결 | 확정 |
+| AI 모델 `[과제 필수]` | **분할(segmentation)**. C가 공개 사전학습 모델(TorchXRayVision `chestx_det.PSPNet`, 추가 학습 없음)로 흉부 X-ray의 폐·심장을 찾고, 그 결과로 폐 잘림을 점검한다 (AI 촬영 점검). 자동 점검 탭과 영상 일괄 점검 화면에서 "영상 입력 → 추론 → 결과 표시". 정면 흉부 X-ray 전용이며 측면 영상 등은 "AI 점검 불가"로 표시한다 (§4) | 교수님 12/1 공지. 모델·데이터·좋은 사례·나쁜 사례·한계는 `docs/experiments/ai_capture_check.md` |
 | UI↔기능 연결 | **A가 `app.py`, 공통 테마(`ui/style.py`), 탭 틀, 로그인·케이스 목록·영상 등록 화면 담당**; **B/C/D는 자기 함수 + 자기 탭 파일(`ui/*.py`) 내부 UI 담당**; UI 코드가 Firestore에 직접 쓰지 않고 `services/` 함수만 호출 | 디자인·테마 통일은 A가 틀로 보장 |
 | UI 개발 방식 | A가 공통 레이아웃·탭 구조·스타일·개발 모드(§7.1)를 **팀원 시작 전에** 만든다; 각 탭 파일은 `render()` 함수 하나만 내보낸다; `app.py`·`ui/style.py` 변경은 A만 (필요하면 PR로 A에게 요청) | A 선행 작업 |
 | ID 형식 | `case_id = "case_" + uuid4().hex`, `image_id = "img_" + uuid4().hex`, `run_id = "run_" + uuid4().hex`, `check_id = "qc_" + uuid4().hex` | 확정 |
@@ -121,6 +123,8 @@
 │   ├── quality/
 │   │   ├── thresholds.py       # C: DEFAULT_THRESHOLDS (임계값 보정은 C가 직접 수정)
 │   │   └── checker.py          # C: 화질 판정 로직
+│   ├── ai/
+│   │   └── segment.py          # C: 흉부 X-ray 분할 모델 추론 + AI 촬영 점검(폐 잘림) (§4)
 │   └── ui/
 │       ├── style.py            # A: 공통 테마·공용 UI 헬퍼 (A만 수정)
 │       ├── login.py            # A: 로그인 화면 + 비밀번호 변경 화면
@@ -130,13 +134,16 @@
 │       ├── case_work.py        # A: 작업 화면 머리 부분 (아래에 B·C·D 탭이 붙음)
 │       ├── register.py         # A: 영상 등록 화면 (등록 → 자동 점검 호출 흐름)
 │       ├── viewer.py           # B: 뷰어·ROI 탭 (처리 알고리즘 3종 호출 포함)
-│       ├── quality_panel.py    # C: 자동 점검 결과 탭
+│       ├── quality_panel.py    # C: 자동 점검 결과 탭 (아래쪽에 AI 촬영 점검 구역)
+│       ├── batch_check.py      # C: 영상 일괄 점검 화면 (여러 장 → 화질 점검 + AI 촬영 점검 → 결과 표)
 │       └── workflow_panel.py   # D: 검토·이력 탭
 ├── tests/                      # 담당별 파일로 분리 (여러 명이 같은 파일을 고치지 않게)
 │   ├── test_clahe.py           # B
 │   ├── test_roi.py             # B
 │   ├── test_gaussian.py        # C
 │   ├── test_quality.py         # C
+│   ├── test_ai_segment.py      # C (모델 없이 도는 규칙 테스트 + LIDC·모델이 있을 때만 도는 실제 모델 테스트)
+│   ├── test_batch_check.py     # C
 │   ├── test_median.py          # D
 │   ├── test_workflow.py        # D (check_transition 전수 + DB 래퍼)
 │   ├── test_cases.py           # A
@@ -481,6 +488,52 @@ def to_gray(data: bytes) -> np.ndarray:
 - `status`가 `pass`여도 **진단 가능/재촬영 불필요를 보장하지 않음**.
 - **DICOM 입력의 한계:** `to_gray`가 1~99 백분위를 0~255로 펼치므로(§3.1) 노출이 잘못된 DICOM도 밝기·대비가 정상 범위로 맞춰진다. 그래서 DICOM에서는 `too_dark`·`too_bright`·`low_contrast`가 거의 나오지 않고, 이 세 사유는 주로 PNG/JPEG 업로드에서 의미가 있다. 자동 점검 탭과 보고서에 이 한계를 표시한다.
 
+#### AI 분할·촬영 점검 (`src/ai/segment.py`, v2.9)
+
+공개 사전학습 분할 모델(TorchXRayVision `chestx_det.PSPNet`)로 흉부 X-ray의 구조 14개를 찾고, 폐 마스크가 영상 경계에 닿는지로 **폐 잘림**을 점검한다. 설정(입력 크기·확률 기준·신뢰도 기준·잘림 기준)은 이 파일의 `CONFIG`가 단일 출처이고, 값과 `SEGMENT_VERSION`은 C가 실험으로 보정하며 계약 변경 없이 바꾼다 (근거는 `docs/experiments/ai_capture_check.md`).
+
+```python
+def is_available() -> bool:
+    """torch·torchxrayvision이 설치되어 있으면 True. 화면은 False일 때 안내 문구만 보여 준다."""
+
+def segment_chest(gray: np.ndarray) -> dict:
+    """§3.1 규격 영상 → 구조 14개의 마스크. 입력은 수정하지 않는다. 같은 영상에는 항상 같은 결과.
+    잘못된 영상은 ValidationError, 모델을 쓸 수 없으면(라이브러리·모델 파일 없음) NotFoundError.
+    """
+
+def check_capture(result: dict) -> dict:
+    """segment_chest 결과 → 촬영 점검 결과. 외부 DB/API 쓰기 없음."""
+
+def draw_overlay(gray: np.ndarray, masks: dict, structures=None, thickness=None) -> np.ndarray:
+    """원본 위에 구조 윤곽선을 그린 (H,W,3) uint8 RGB 영상 (§3.1의 출력 형식 예외). 기본은 양쪽 폐와 심장."""
+```
+
+```python
+# segment_chest 반환값
+{
+    "masks": {"Left Lung": <(H,W) bool>, "Right Lung": ..., "Heart": ..., ...},  # 구조 14개, 원본 크기
+    "area_fraction": {"Left Lung": 0.137, ...},     # 마스크 면적 / 영상 면적
+    "confidence": "ok",                            # 'ok' / 'low' (폐나 심장을 거의 찾지 못함)
+    "confidence_reasons": [],
+    "model": {"model_name": "chestx-det-pspnet", "segment_version": "1.0.0", ...},
+}
+
+# check_capture 반환값
+{
+    "status": "review",                            # 'pass' / 'review' / 'unavailable'
+    "reasons": ["폐가 영상 아래쪽에서 잘렸을 수 있습니다."],
+    "clipped_sides": ["bottom"],                    # top → bottom → left → right 순서
+    "border_touch": {"top": 0.0, "bottom": 0.41, "left": 0.0, "right": 0.0},
+}
+```
+
+- `unavailable`: 모델이 폐나 심장을 찾지 못했다 (`confidence`가 `low`). 폐 잘림을 판단하지 않는다. 화면 표시는 "AI 점검 불가".
+- `review`: 폐가 영상 경계에 닿아 있다. 화면 표시는 "확인 필요". 화질 점검의 `needs_check`, 업무 상태 `needs_review`와 다른 값이다.
+- `pass`: 위 둘에 걸리지 않았다. **영상이 좋다거나 진단할 수 있다는 판정이 아니다.**
+- **대상과 한계:** 정면 흉부 X-ray로 학습된 모델이다. 측면 영상, 뼈 강조 영상, 흉부가 아닌 영상은 `unavailable`로 넘기고 모델의 한계로 보고서에 적는다.
+- **저장하지 않는다:** `masks`는 `np.ndarray`라 Firestore에 넣지 않는다 (§3.1). v2.9에서는 AI 결과를 화면에만 보여 주고 `quality_checks`에 저장하지 않는다.
+- **무거운 import:** `torch`·`torchxrayvision`은 추론할 때만 불러온다. 모델은 프로세스에서 한 번만 불러오고, 추론은 한 번에 하나씩 실행한다 (서버 메모리).
+
 ### D: Median + 업무 상태 전환
 
 ```python
@@ -593,6 +646,7 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 로그인 후 허용 목록 조회 | O | O | O |
 | 케이스/원본 등록 | O | X | O |
 | 케이스 삭제 (접수 상태만) | O (본인 등록 건) | X | O |
+| 영상 일괄 점검 (저장하지 않는 점검 전용 화면) | O | X | O |
 | 영상 열람/처리·ROI (영상 뷰어 탭) | O (본인 등록 건) | O | O |
 | 자동 점검 탭·검토·이력 탭 열람 | X (등록 화면에서 점검 결과만 확인) | O | O |
 | 검토자 배정 | X | X | O |
@@ -638,15 +692,16 @@ Firestore는 **업무 데이터**, Storage는 **실제 영상 파일**.
 | 영상 등록 | **A** (`ui/register.py`) | A | `is_dicom` → `read_tags` → `save_case` → `load_image` → `check_quality` → `save_quality_check` | `.dcm` 태그에서 자동 입력된 값(사용자 수정 가능), 업로드 결과, 자동 점검 사유, 검사 실패 안내 |
 | 영상 뷰어 | **B** (`ui/viewer.py`) | B | `load_image`, `apply_clahe/gaussian/median`, `save_processing_run` | 원본/결과 나란히, 알고리즘 선택, 처리 설정, 확대·축소/이동/초기화 |
 | ROI 분석 | **B** (`ui/viewer.py`) | B | `get_roi_stats` | ROI 좌표·크기, 평균·분산·히스토그램 |
-| 자동 점검 결과 | **C** (`ui/quality_panel.py`) | C | `check_quality`, `save_quality_check` | 점수 3종, 적용 임계값, 경고 사유, 교육용 문구 |
+| 자동 점검 결과 | **C** (`ui/quality_panel.py`) | C | `check_quality`, `save_quality_check`, `segment_chest`, `check_capture` | 점수 3종, 적용 임계값, 경고 사유, 교육용 문구. 아래쪽 **AI 촬영 점검**: [AI 촬영 점검 실행]을 누르면 폐·심장 윤곽선, 결과(폐 잘림 없음 / 확인 필요 / AI 점검 불가), 한계 안내 (v2.9) |
+| 영상 일괄 점검 | **C** (`ui/batch_check.py`) | C | `check_quality`, `segment_chest`, `check_capture` | 영상 여러 장 올리기 → 장마다 화질 점검 + AI 촬영 점검 → 결과 표(통과 / 확인 필요 / AI 점검 불가 / 읽기 실패와 사유) → 고른 영상의 원본·윤곽선. **점검만 하고 케이스를 만들지 않는다.** 등록 담당자·관리자에게 목록 화면의 [영상 일괄 점검] 버튼이 보인다 (`nav_screen="batch"`, v2.9) |
 | 검토·재검토 | **D** (`ui/workflow_panel.py`) | D | `assign_case`, `transition_case`, `add_review_note` | 상태 변경 버튼, 사유, 담당자·이력 |
 | 이력·리포트 | **D** (`ui/workflow_panel.py`) | D | `get_case_history`, `get_processing_runs` | 작성자, 설정, 실행/저장 시간, 결과 재열기 |
 
 > **UI 틀·공통 테마는 A, 각 탭 내부는 해당 탭 담당자.** 모든 화면은 `ui/style.py`의 공통 테마·헬퍼를 사용해 같은 디자인을 유지하고, `app.py` 화면 이동 구조는 건드리지 않는다.  
-> **화면 이동 (v2.7):** `app.py`가 `st.session_state["nav_screen"]`(`list`/`case`/`work`/`register`/`users`/`password`)으로 화면을 바꾼다. 목록의 [열기]가 `selected_case_id`·`selected_image_id`를 정하므로, B·C·D 탭은 지금처럼 이 두 키만 읽으면 된다.  
+> **화면 이동 (v2.7):** `app.py`가 `st.session_state["nav_screen"]`(`list`/`case`/`work`/`register`/`batch`/`users`/`password`)으로 화면을 바꾼다. 목록의 [열기]가 `selected_case_id`·`selected_image_id`를 정하므로, B·C·D 탭은 지금처럼 이 두 키만 읽으면 된다.  
 > 뷰어 탭(B)은 Gaussian(C)·Median(D) 함수도 호출하지만 탭 화면은 B가 소유한다. 해당 함수의 시그니처·동작 변경이 필요하면 담당자(C/D)에게 요청한다.
 
-- Streamlit `st.session_state` 키 접두사: `auth_*`, `nav_screen`, `selected_case_id`, `selected_image_id`, `case_list_*`, `case_view_*`, `case_work_*`, `register_*`, `viewer_*`, `roi_*`, `quality_*`, `workflow_*`, `admin_users_*`. **자기 탭 접두사 키만 쓰고**, 탭 사이 공유는 `selected_case_id`, `selected_image_id`로만 한다.
+- Streamlit `st.session_state` 키 접두사: `auth_*`, `nav_screen`, `selected_case_id`, `selected_image_id`, `case_list_*`, `case_view_*`, `case_work_*`, `register_*`, `viewer_*`, `roi_*`, `quality_*`, `batch_*`, `workflow_*`, `admin_users_*`. **자기 탭 접두사 키만 쓰고**, 탭 사이 공유는 `selected_case_id`, `selected_image_id`로만 한다.
 - 처리 함수가 버튼 UI를 그리거나 Streamlit 상태를 직접 바꾸지 않도록 분리.
 - 영상 선택이 달라지면 이전 ROI·처리 결과·경고 표시 캐시를 초기화.
 - 뷰어의 확대·이동·ROI 선택 방식(예: `streamlit-drawable-canvas`, plotly, 좌표 입력 위젯)은 **B가 첫 이슈에서 Streamlit 1.32와의 호환을 확인해 정한다.** 새 라이브러리는 이슈에 결과를 기록하고 팀 합의 후 `requirements.txt`에 추가한다. 맞는 라이브러리가 없으면 좌표 입력 + 이미지 위 사각형 표시로 대체한다.
@@ -686,7 +741,7 @@ B/C/D는 Firebase 키 없이 자기 탭을 띄워 볼 수 있어야 한다.
 
 - **A:** 정상 `.dcm`/PNG/JPEG 업로드·재열기, 파일 깨짐/크기 초과/권한 실패, **비로그인 요청 거절**, 역할별 조회 범위(registrar/reviewer/admin), DB 저장 실패 시 고아 파일 정리, 새로고침/재시작 후 재조회.
 - **B:** CLAHE 결과 shape/dtype 유지, 입력 배열 원본 불변, ROI 평균·분산·256-bin 합계 `== pixel_count`, 경계 바깥 ROI 오류.
-- **C:** Gaussian 홀수 커널 제약, 인위적 밝기·대비·흐림 점검, 경고 사유·순서와 threshold 버전 고정, 원본 불변. **`dicom_io`:** 태그가 비거나 없는 파일에서 예외 없이 기본값 반환, 14비트 입력이 `uint8 (H,W)`로 변환, DICOM 아닌 bytes에 `is_dicom()`이 False.
+- **C:** Gaussian 홀수 커널 제약, 인위적 밝기·대비·흐림 점검, 경고 사유·순서와 threshold 버전 고정, 원본 불변. **`dicom_io`:** 태그가 비거나 없는 파일에서 예외 없이 기본값 반환, 14비트 입력이 `uint8 (H,W)`로 변환, DICOM 아닌 bytes에 `is_dicom()`이 False. **AI 촬영 점검:** 잘못된 배열 거절, 라이브러리가 없을 때 `NotFoundError`, 폐가 경계에 닿은 변 판정과 순서, 폐·심장을 찾지 못하면 `unavailable`, 일괄 점검에서 읽지 못한 파일이 섞여도 나머지 점검 (모델 추론은 가짜 확률로 바꿔 끼워 설치 없이도 돈다).
 - **D:** Median 커널 오류, `check_transition`의 허용/금지 상태 전이 전수(§4), 배정되지 않은 reviewer 거절, 재검토 사유 없는 요청 거절, 중복 상태변경과 이력 확인.
 - **전원:** 등록→자동 점검→영상처리 저장→ROI→메모/재검토→완료→재조회 통합 시나리오, JCloud 배포 주소에서 재실행.
 
@@ -899,6 +954,7 @@ streamlit run app.py
    - `FIREBASE_SERVICE_ACCOUNT_JSON` (JSON 내용을 문자열로)
    - **`APP_ENV=production`** (개발 모드 로그인 우회가 꺼지는지 반드시 확인 — §7.1)
 5. 배포 실행 → 접속 URL 확인
+   - **AI 모델 용량 (v2.9):** 라이브러리 설치 약 1GB, 모델 파일 273MB(처음 실행할 때 `~/.torchxrayvision/`에 한 번 내려받으므로 서버에서 인터넷 접속이 필요), 추론할 때 메모리 약 1.7GB. 서버가 이보다 작으면 배포 환경에서는 AI 라이브러리를 설치하지 않고(앱은 그대로 동작하고 AI 부분만 안내 문구가 나온다) AI 시연은 로컬에서 한다.
 6. 역할별 테스트 계정으로 전체 시나리오 재실행 (개발 모드 우회로 로그인되지 않는지도 확인)
 
 ### 11.3 배포 환경에서 서비스 계정 처리
@@ -930,6 +986,7 @@ def init_firebase():
 
 ```
 # requirements.txt — 항목 추가는 이슈, 기존 항목의 버전 변경은 전원 합의
+--extra-index-url https://download.pytorch.org/whl/cpu
 streamlit==1.32.0
 firebase-admin==6.4.0
 opencv-python-headless==4.9.0.80
@@ -940,12 +997,16 @@ requests==2.31.0
 pydicom==3.0.2
 pyarrow==19.0.1
 pytest==8.1.0
+torch==2.15.0
+torchvision==0.29.2
+torchxrayvision==1.5.7
 ```
 
 > `opencv-python-headless` 사용 이유: JCloud 등 서버 환경에서 GUI 없이 동작.  
 > 로컬에서 `cv2` import 오류 시: `pip install opencv-python-headless==4.9.0.80`  
 > `pydicom`: DICOM 읽기 (§3.1). Python 3.10 이상이 필요한데 팀은 3.11이라 문제없다.  
-> `pyarrow`: `st.dataframe`과 차트가 쓰는 Streamlit 의존성. 버전을 고정하지 않으면 표·히스토그램에서 오류가 난다.
+> `pyarrow`: `st.dataframe`과 차트가 쓰는 Streamlit 의존성. 버전을 고정하지 않으면 표·히스토그램에서 오류가 난다.  
+> `torch`·`torchvision`·`torchxrayvision`: AI 분할 모델 (§4, v2.9). 맨 위 `--extra-index-url` 줄은 리눅스·윈도우에서 GPU용(수 GB) 대신 **CPU용**(리눅스 약 200MB)이 설치되게 한다. `numpy==1.26.4`·`Pillow==10.2.0` 등 기존 고정 버전은 바뀌지 않는다.
 
 **변경 규칙:** **항목 추가**는 이슈를 만들고 진행한다 (개발 중 필요한 라이브러리까지 전원 합의를 기다리면 작업이 멈춘다). **기존 항목의 버전 변경**은 설치 환경이 전원 같아야 하므로 전원 합의 후 바꾼다.
 
@@ -1036,7 +1097,7 @@ Firebase 설정(§10)과 JCloud 배포(§11)는 A가 이후 진행하며 팀원 
 |---|---|---|---|
 | **A** 이아림 | `save_case`, `load_case`, `load_image`, `search_cases`, `save_processing_run`, `get_processing_runs`, `save_quality_check`, `delete_case`, `login`, `get_user_role`, `create_user`, `reset_password`, `delete_user`, `change_password`, `list_users`, `set_user_access`, `get_db` | `app.py`, `ui/style.py`, 로그인·비밀번호 변경·케이스 목록·케이스·작업·영상 등록·사용자 관리 화면 | `src/services/*`, `test_cases.py`, 배포·권한 점검 |
 | **B** 김지빈 | `apply_clahe`, `get_roi_stats` | `ui/viewer.py` (뷰어·ROI 탭) | `clahe.py`, `roi.py`, 단위 테스트 결과 |
-| **C** 박철우 | `apply_gaussian`, `check_quality`, `dicom_io.is_dicom` / `read_tags` / `to_gray` + 샘플 영상 확보 | `ui/quality_panel.py` (자동 점검 탭) | `gaussian.py`, `checker.py`, `dicom_io.py`, `download_lidc.py`, 점검 실험표/한계 |
+| **C** 박철우 | `apply_gaussian`, `check_quality`, `dicom_io.is_dicom` / `read_tags` / `to_gray`, `ai.segment.segment_chest` / `check_capture` / `draw_overlay` + 샘플 영상 확보 | `ui/quality_panel.py` (자동 점검 탭), `ui/batch_check.py` (영상 일괄 점검 화면) | `gaussian.py`, `checker.py`, `dicom_io.py`, `ai/segment.py`, `download_lidc.py`, 점검 실험표/한계, AI 모델 출처·좋은 사례·나쁜 사례·한계 |
 | **D** 이지우 | `apply_median`, `check_transition`, `transition_case`, `assign_case`, `add_review_note`, `get_case_history` | `ui/workflow_panel.py` (검토·이력 탭) | `median.py`, `workflow.py`, 상태전이/이력 테스트 |
 
 **계약 변경 규칙:** 새 함수/필드/상태/권한/임계값 버전/파일 소유권을 바꾸는 PR은 **문서 → 테스트 → 구현 → 리뷰** 순서로 진행한다.
