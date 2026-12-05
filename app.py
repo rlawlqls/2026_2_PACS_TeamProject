@@ -21,8 +21,7 @@ if dev_mode and "auth_user" not in st.session_state:
 
 user = st.session_state.get("auth_user")
 if user is None:
-    login.render()
-    style.data_attribution()   # 데이터·AI 모델 출처는 로그인 화면에도 보인다 (#124)
+    login.render()   # 로그인 화면에는 영상이 없어 데이터·AI 모델 출처를 표시하지 않는다 (#124)
     st.stop()
 
 if dev_mode:

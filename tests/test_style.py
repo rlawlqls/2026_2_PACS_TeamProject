@@ -106,11 +106,13 @@ def test_every_screen_shows_attribution_at_bottom(monkeypatch, state):
     assert any("교육용 시연 · 실제 진료용 아님" in str(m.value) for m in at.markdown)
 
 
-def test_login_screen_shows_attribution(monkeypatch):
+def test_login_screen_has_no_attribution(monkeypatch):
+    # 로그인 화면에는 영상이 없어 출처를 표시하지 않는다. 로그인하면 바로 나온다.
     monkeypatch.setenv("APP_ENV", "production")
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    assert not at.exception
     assert any(b.label == "로그인" for b in at.button)
-    _footer_at_bottom(at)
+    assert not any("pacs-attribution\"" in str(m.value) for m in at.markdown)
 
 
 def test_first_login_password_screen_shows_attribution(monkeypatch):
